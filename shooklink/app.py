@@ -307,6 +307,12 @@ def main(argv: list[str] | None = None) -> int:
     qt_app = QApplication.instance() or QApplication(["shooklink"])
     qt_app.setApplicationName("ShookLink")
     qt_app.setOrganizationName("ShookLink")
+    if sys.platform == "darwin":
+        from PySide6.QtGui import QIcon
+
+        icon = Path.home() / "Library/Application Support/ShookLink/mac-releases/ShookLink.icns"
+        if icon.is_file():
+            qt_app.setWindowIcon(QIcon(str(icon)))
     if arguments.debug:
         qt_app.setProperty("shooklinkDebug", True)
 

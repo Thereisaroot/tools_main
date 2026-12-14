@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -27,7 +28,52 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
+def host_cdhash(app):
+    run("codesign", "--verify", "--strict", app)
+    info = subprocess.run(
+        ["codesign", "--display", "--verbose=3", app],
+        check=True, capture_output=True, text=True,
+    ).stderr
+    match = re.search(r"^CDHash=([0-9a-f]{40})$", info, re.MULTILINE)
+    if not match or f"Identifier={BUNDLE_ID}" not in info.splitlines():
+        raise ValueError("Unexpected ShookLink host identity")
+    return match.group(1)
+
+
+def verify_host():
+    pin = UPDATES / "host-identity.json"
+    if not APP.exists():
+        if pin.exists() or (UPDATES / "release.json").exists():
+            raise ValueError("Pinned ShookLink host missing; restore the original app bundle")
+        return None
+    identity = {"bundle": BUNDLE_ID, "cdhash": host_cdhash(APP)}
+    if pin.exists() and json.loads(pin.read_bytes()) != identity:
+        raise ValueError("ShookLink signature changed; restore the original app bundle")
+    return identity
+
+
+def pin_host():
+    identity = verify_host()
+    if identity is None:
+        raise ValueError("No installed app to pin")
+    UPDATES.mkdir(parents=True, exist_ok=True)
+    pin = UPDATES / "host-identity.json"
+    if not pin.exists():
+        atomic_json(pin, identity)
+
+
+def install_icon():
+    # An icon inside the signed bundle would change its ad-hoc code identity.
+    UPDATES.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=UPDATES) as tmp:
+        icon = Path(tmp) / "ShookLink.icns"
+        shutil.copyfile(HERE / icon.name, icon)
+        os.replace(icon, UPDATES / icon.name)
+
+
 def build(app, publisher, release, archive):
+    if APP.exists() or (UPDATES / "host-identity.json").exists() or (UPDATES / "release.json").exists():
+        raise ValueError("Refusing to rebuild an existing ShookLink host")
     resources = app / "Contents/Resources"
     binary = app / "Contents/MacOS/ShookLink"
     resources.mkdir(parents=True)
@@ -59,6 +105,7 @@ def build(app, publisher, release, archive):
 
 
 def install(manifest):
+    verify_host()
     release = Release.parse(json.loads(manifest.read_bytes()))
     archive = manifest.with_name(release.name + ".zip")
     publisher = local_signer(application_data_dir()).public_bytes.hex()
@@ -71,10 +118,10 @@ def install(manifest):
             build(bundle, publisher, release, archive)
             bundle.rename(APP)
         else:
-            run("codesign", "--verify", "--strict", APP)
             resources = APP / "Contents/Resources"
             if (resources / "publisher.txt").read_text().strip() != publisher:
                 raise ValueError("Installed app uses a different release publisher")
+            pin_host()
             current = Release.parse(json.loads((resources / "release.json").read_bytes()))
             active = UPDATES / "release.json"
             if active.exists():
@@ -88,7 +135,10 @@ def install(manifest):
                     shutil.copyfile(archive, staged)
                     os.replace(staged, UPDATES / archive.name)
                 atomic_json(active, release.as_dict())
+    pin_host()
+    install_icon()
     run(APP / "Contents/MacOS/ShookLink", "--check-bundle")
+    verify_host()
     print(APP)
 
 
