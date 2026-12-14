@@ -865,6 +865,38 @@ def test_global_switch_key_uses_manual_toggle_and_ignores_stale_release(qtbot):
     assert service.requests == 1
 
 
+def test_mac_requests_input_access_only_on_click_and_shows_result(qtbot, monkeypatch):
+    monkeypatch.setattr("shooklink.ui.main_window.sys.platform", "darwin")
+    service = FakeInputService()
+    prompts = []
+    service.request_permissions = lambda: prompts.append(True)
+    service.permission_status = lambda: PermissionStatus(False, False, "Accessibility required")
+    service.refresh_permissions = service.permission_status
+    window = MainWindow(ChatService(FakeBus()), input_service=service)
+    qtbot.addWidget(window)
+    window.show()
+    assert window.permission_button.isVisible()
+    assert window.permission_button.text() == "Request Permissions"
+    assert not prompts
+    qtbot.mouseClick(window.permission_button, Qt.MouseButton.LeftButton)
+    assert prompts == [True]
+    assert window._permission_timer.isActive()
+    service.refresh_permissions = lambda: PermissionStatus(True, True, "ready")
+    window._recheck_permissions()
+    assert window.permission_button.text() == "Permissions Granted"
+    assert not window.permission_button.isEnabled()
+    assert not window._permission_timer.isActive()
+    assert not service.allowed
+
+
+def test_windows_has_no_mac_permission_controls(qtbot, monkeypatch):
+    monkeypatch.setattr("shooklink.ui.main_window.sys.platform", "win32")
+    window = MainWindow(ChatService(FakeBus()), input_service=FakeInputService())
+    qtbot.addWidget(window)
+    assert not hasattr(window, "permission_button")
+    assert not hasattr(window, "_permission_timer")
+
+
 def test_input_failure_keeps_reason_visible_and_offers_retry(qtbot):
     service = FakeInputService()
     window = MainWindow(ChatService(FakeBus()), None, None, service)

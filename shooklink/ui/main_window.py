@@ -8,7 +8,7 @@ from concurrent.futures import Future
 from pathlib import Path
 from typing import Protocol
 
-from PySide6.QtCore import QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QEvent, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import (
     QCloseEvent,
     QDesktopServices,
@@ -377,12 +377,6 @@ class MainWindow(QMainWindow):
         self.input_status.setObjectName("inputStatus")
         self.input_permission_status = QLabel("Unavailable")
         self.input_permission_status.setObjectName("inputPermissionStatus")
-        self.permission_button = QPushButton("Check Permissions")
-        self.permission_button.setToolTip(
-            "Request macOS Accessibility and Input Monitoring for this app, then recheck."
-        )
-        self.permission_button.clicked.connect(self._request_permissions)
-        self.permission_button.hide()
         self.input_emergency_help = QLabel(
             "Ctrl+Alt+Shift+Backspace: emergency stop · Ctrl+Alt+Shift+Escape: exit"
         )
@@ -395,7 +389,18 @@ class MainWindow(QMainWindow):
         input_layout.addWidget(self.input_permission_status, 1, 0, 1, 2)
         input_layout.addWidget(self.input_emergency_help, 1, 2, 1, 2)
         self.input_emergency_help.setWordWrap(True)
-        input_layout.addWidget(self.permission_button, 1, 4)
+        if sys.platform == "darwin" and self._input_service is not None:
+            self.permission_button = QPushButton("Request Permissions")
+            self.permission_button.setObjectName("requestPermissions")
+            self.permission_button.setToolTip(
+                "Allow ShookLink in System Settings > Privacy & Security > "
+                "Accessibility and Input Monitoring."
+            )
+            self.permission_button.clicked.connect(self._request_permissions)
+            input_layout.addWidget(self.permission_button, 1, 4)
+            self._permission_timer = QTimer(self)
+            self._permission_timer.setInterval(2500)
+            self._permission_timer.timeout.connect(self._recheck_permissions)
         self.input_status.setWordWrap(True)
         input_layout.setColumnStretch(3, 1)
         input_enabled = self._input_service is not None
@@ -407,13 +412,7 @@ class MainWindow(QMainWindow):
             )
             self._input_service.configure_toggle(0x47, self.switch_released.emit)
             try:
-                permission = self._input_service.permission_status()
-                self.input_permission_status.setText(permission.detail)
-                if sys.platform == "darwin" and not (permission.capture_allowed and permission.inject_allowed):
-                    self.permission_button.show()
-                    self._permission_timer = QTimer(self)
-                    self._permission_timer.timeout.connect(self._recheck_permissions)
-                    self._permission_timer.start(2500)
+                self._show_permission_status(self._input_service.permission_status())
             except Exception as error:
                 self.input_permission_status.setText(str(error))
             self._show_input_state(InputStateChange(self._input_service.state))
@@ -586,7 +585,7 @@ class MainWindow(QMainWindow):
             }
             QPushButton:hover { background: #ebe5d9; }
             QPushButton:disabled { color: #9b9a93; background: #e1ded6; }
-            QPushButton#connectButton, QPushButton#plainButton {
+            QPushButton#connectButton, QPushButton#plainButton, QPushButton#requestPermissions:enabled {
                 background: #176b5b; color: white; border-color: #176b5b;
             }
             QPushButton#secureButton {
@@ -749,6 +748,24 @@ class MainWindow(QMainWindow):
             self.shell_status.setText("Armed" if allowed else "Disabled")
         self.preferences_changed.emit()
 
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if (event.type() == QEvent.Type.ActivationChange and self.isActiveWindow()
+                and hasattr(self, "permission_button")):
+            self._recheck_permissions()
+
+    def _show_permission_status(self, status: PermissionStatus) -> None:
+        self.input_permission_status.setText(status.detail)
+        if not hasattr(self, "permission_button"):
+            return
+        granted = status.capture_allowed and status.inject_allowed
+        self.permission_button.setText("Permissions Granted" if granted else "Request Permissions")
+        self.permission_button.setEnabled(not granted)
+        if granted:
+            self._permission_timer.stop()
+        elif not self._permission_timer.isActive():
+            self._permission_timer.start()
+
     def _request_permissions(self) -> None:
         try:
             self._input_service.request_permissions()
@@ -757,18 +774,20 @@ class MainWindow(QMainWindow):
             self.input_permission_status.setText(str(error))
 
     def _recheck_permissions(self) -> None:
+        was_missing = self.permission_button.isEnabled()
         try:
-            status = self._input_service.refresh_permissions()
+            status = (
+                self._input_service.refresh_permissions()
+                if was_missing else self._input_service.permission_status()
+            )
         except Exception as error:
             self.input_permission_status.setText(str(error))
             self._permission_timer.stop()
             return
-        self.input_permission_status.setText(status.detail)
-        if status.capture_allowed and status.inject_allowed:
-            self._permission_timer.stop()
-            self.permission_button.hide()
-            if self._input_service.state is InputSessionState.IDLE:
-                self.input_status.setText("Idle")
+        self._show_permission_status(status)
+        if (was_missing and status.capture_allowed and status.inject_allowed
+                and self._input_service.state is InputSessionState.IDLE):
+            self.input_status.setText("Idle")
 
     def _set_input_permission(self, allowed: bool) -> None:
         if self._input_service is None:
