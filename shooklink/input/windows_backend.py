@@ -14,6 +14,8 @@ from shooklink.input.backend import (
     _anchored_pointer_delta,
 )
 from shooklink.input.events import (
+    HID_LANG1,
+    VK_HANGUL,
     InputEvent,
     KeyAction,
     KeyEvent,
@@ -61,6 +63,7 @@ _GENERIC_MODIFIER_VK = {
 }
 
 _VK_TO_USAGE = {
+    VK_HANGUL: HID_LANG1,
     **{0x41 + index: 0x04 + index for index in range(26)},
     **{0x31 + index: 0x1E + index for index in range(9)},
     0x30: 0x27,
@@ -246,6 +249,9 @@ class _WindowsCaptureGeneration:
 def windows_key_to_usage(virtual_key: int, scan_code: int, extended: bool) -> int:
     if any(type(value) is not int for value in (virtual_key, scan_code)):
         raise TypeError("Windows key values must be integers")
+    # The Korean IME can assign Hangul to the physical right Alt key.
+    if virtual_key == VK_HANGUL:
+        return HID_LANG1
     usage = _SCAN_TO_USAGE.get((scan_code, bool(extended)))
     if usage is not None:
         return usage

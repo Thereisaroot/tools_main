@@ -7,6 +7,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from shooklink.input.events import (
+    HID_LANG1,
+    HID_SPACE,
     InputEvent,
     KeyAction,
     KeyEvent,
@@ -162,6 +164,25 @@ class BaseInputBackend:
                     self._pressed_buttons[event.button] = event
                 else:
                     self._pressed_buttons.pop(event.button, None)
+
+    def switch_language(self, *, mac: bool) -> None:
+        with self._backend_lock:
+            # Do not combine the generated shortcut with another held chord.
+            if self._pressed_keys.keys() & {0xE0, 0xE2, 0xE3, 0xE4, 0xE6, 0xE7, HID_SPACE}:
+                return
+            shifts = [key for key in self._pressed_keys.values() if key.usage in (0xE1, 0xE5)]
+            for key in shifts:
+                self.inject(replace(key, action=KeyAction.UP, modifiers=Modifiers.NONE, repeat=False))
+            if mac:
+                self.inject(KeyEvent(KeyAction.DOWN, 0xE0, modifiers=Modifiers.CONTROL))
+                self.inject(KeyEvent(KeyAction.DOWN, HID_SPACE, modifiers=Modifiers.CONTROL))
+                self.inject(KeyEvent(KeyAction.UP, HID_SPACE, modifiers=Modifiers.CONTROL))
+                self.inject(KeyEvent(KeyAction.UP, 0xE0))
+            else:
+                self.inject(KeyEvent(KeyAction.DOWN, HID_LANG1))
+                self.inject(KeyEvent(KeyAction.UP, HID_LANG1))
+            for key in shifts:
+                self.inject(replace(key, repeat=False))
 
     def release_all(self) -> None:
         with self._backend_lock:

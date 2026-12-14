@@ -954,6 +954,21 @@ def test_windows_key_injection_prefers_physical_scan_codes(
     assert keyboard.dwFlags == expected_flags
 
 
+def test_hangul_virtual_key_takes_precedence_over_alt_scan_and_injects_as_vk():
+    from shooklink.input.windows_backend import windows_key_to_usage
+
+    assert windows_key_to_usage(0x15, 0x38, True) == 0x90
+    assert windows_key_to_usage(0xA5, 0x38, True) == 0xE6
+    api = object.__new__(_Win32Api)
+    api.KeyboardInput = lambda vk, scan, flags, *_: (vk, scan, flags)
+    api.Input = SimpleNamespace
+    sent = []
+    api._send_inputs = sent.extend
+    for action in KeyAction:
+        api.inject(KeyEvent(action, 0x90))
+    assert [e.ki for e in sent] == [(0x15, 0, 0), (0x15, 0, 2)]
+
+
 def test_windows_stop_preserves_thread_reference_when_thread_does_not_exit():
     class StuckThread:
         def is_alive(self):

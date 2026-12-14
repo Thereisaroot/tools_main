@@ -176,6 +176,12 @@ on a Mac, while Win+C sends Control+C for terminal interrupt. Shift and F1
 through F12 stay physical, including bare F8. Use Fn as needed to generate
 function keys instead of media keys. Same-platform sessions do not remap.
 
+During Mac/Windows input sharing, press `Shift+Space` to switch the receiver's
+input language. On a Mac this uses the Control+Space input-source shortcut;
+enable ABC and Korean as input sources. A Windows controller can also use
+Caps Lock or the Hangul key. On Windows, select the Korean Microsoft IME first:
+the shortcut sends its Hangul/English toggle, not a layout change.
+
 The switch key stays local. A held key switches only once, on release.
 Crossing monitor boundaries never starts or ends control; saved Auto Edge
 settings are ignored. The remote cursor starts where it was left.

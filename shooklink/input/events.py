@@ -5,6 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum, IntFlag
 
+HID_SPACE = 0x2C
+HID_CAPS_LOCK = 0x39
+HID_LANG1 = 0x90
+VK_HANGUL = 0x15
+
 
 class KeyAction(str, Enum):
     DOWN = "down"

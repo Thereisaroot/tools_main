@@ -15,6 +15,10 @@ from typing import Any, Protocol
 
 from shooklink.input.backend import BaseInputBackend, PermissionStatus
 from shooklink.input.events import (
+    HID_CAPS_LOCK,
+    HID_LANG1,
+    HID_SPACE,
+    VK_HANGUL,
     InputEvent,
     KeyAction,
     KeyEvent,
@@ -131,6 +135,7 @@ class InputService:
         self.local_peer_id = local_peer_id
         self.peer_id = peer_id
         self._swap_shortcuts = False
+        self._language_space_down = False
         self._peer_side = peer_side
         self._auto_edge_enabled = auto_edge_enabled
         self._toggle_callback: Callable[[str | None], None] | None = None
@@ -802,6 +807,9 @@ class InputService:
         except (TypeError, ValueError) as error:
             raise InputProtocolError("input key payload is invalid") from error
         if self._swap_shortcuts:
+            # Older Windows peers sent VK_HANGUL as an unknown key or right Alt.
+            if sys.platform == "darwin" and event.virtual_key == VK_HANGUL:
+                event = replace(event, usage=HID_LANG1)
             # Native scan codes are not portable (e.g. Mac Fn is not a PC key).
             if not event.usage:
                 return
@@ -911,8 +919,10 @@ class InputService:
     def _handle_release_all(self, message: Message) -> None:
         _require_fields(message.metadata, {"session_id"})
         session_id = _metadata_session_id(message.metadata)
-        self._require_being_controlled(session_id)
-        self._backend.release_all()
+        with self._lock:
+            self._require_being_controlled(session_id)
+            self._language_space_down = False
+            self._backend.release_all()
 
     def _position_message(self, message: Message) -> tuple[str, int, int]:
         _require_fields(message.metadata, {"session_id", "x", "y"})
@@ -1144,6 +1154,26 @@ class InputService:
             except Exception:
                 pass
 
+    def _language_key(self, event: KeyEvent) -> bool:
+        if event.usage == HID_SPACE:
+            if event.action is KeyAction.UP or event.repeat:
+                consumed = self._language_space_down
+                if event.action is KeyAction.UP:
+                    self._language_space_down = False
+                return consumed
+            shortcuts = Modifiers.SHIFT | Modifiers.CONTROL | Modifiers.ALT | Modifiers.META
+            self._language_space_down = (event.modifiers & shortcuts) == Modifiers.SHIFT
+            if not self._language_space_down:
+                return False
+        elif sys.platform == "darwin" and event.usage in (HID_CAPS_LOCK, HID_LANG1):
+            if event.action is KeyAction.UP or event.repeat:
+                return True
+        else:
+            return False
+
+        self._backend.switch_language(mac=sys.platform == "darwin")
+        return True
+
     def _inject(self, event: InputEvent, session_id: str) -> None:
         try:
             with self._lock:
@@ -1152,6 +1182,8 @@ class InputService:
                     or self._session_id != session_id
                 ):
                     raise InputProtocolError("input session ended before injection")
+                if self._swap_shortcuts and isinstance(event, KeyEvent) and self._language_key(event):
+                    return
                 self._backend.inject(event)
         except BaseException:
             try:
@@ -1247,6 +1279,7 @@ class InputService:
                 self._clear_session_locked()
 
     def _clear_session_locked(self) -> None:
+        self._language_space_down = False
         self._cancel_request_timer_locked()
         self._cancel_motion_timer_locked()
         self._state = InputSessionState.IDLE

@@ -170,6 +170,70 @@ def test_shortcuts_and_function_keys_across_platforms(local, peer, monkeypatch):
     assert not backend.pressed_keys
 
 
+def language_receiver(monkeypatch, platform):
+    import sys
+    from shooklink.input.service import _encode_key
+
+    monkeypatch.setattr(sys, "platform", platform)
+    backend = FakeBackend()
+    service = InputService(FakeBus(), backend, local_peer_id="peer-a", peer_id="pending", connected=False)
+    service.set_peer_id("peer-b", platform="win32" if platform == "darwin" else "darwin")
+    service.connection_changed(True)
+    service.set_allow_remote_input(True)
+    assert service.handle_message(input_request())
+
+    def send(usage, action=KeyAction.DOWN, mods=Modifiers.NONE, **kwargs):
+        key = KeyEvent(action, usage, modifiers=mods, **kwargs)
+        return service.handle_message(Message(MessageType.INPUT_KEY, _encode_key(REMOTE_SESSION, key)))
+
+    return service, backend, send
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+@pytest.mark.parametrize("shift", [0xE1, 0xE5])
+def test_shift_space_toggles_once_and_restores_held_shift(monkeypatch, platform, shift):
+    service, backend, send = language_receiver(monkeypatch, platform)
+    assert send(shift, mods=Modifiers.SHIFT)
+    assert send(0x2C, mods=Modifiers.SHIFT | Modifiers.NUM_LOCK)
+    assert backend.pressed_keys == {shift}
+    assert send(0x2C, mods=Modifiers.SHIFT, repeat=True)
+    assert send(shift, KeyAction.UP)
+    assert send(0x2C, KeyAction.UP)
+    assert not backend.pressed_keys
+    down = [e.usage for e in backend.native_injected if e.action is KeyAction.DOWN]
+    expected = [0xE0, 0x2C] if platform == "darwin" else [0x90]
+    assert down == [shift, *expected, shift]
+    assert send(0x2C)
+    assert backend.pressed_keys == {0x2C}
+    service.disconnect()
+    assert not backend.pressed_keys
+
+
+@pytest.mark.parametrize("usage,vk", [(0x39, 0x14), (0, 0x15), (0xE6, 0x15), (0x90, 0x15)])
+def test_windows_caps_and_hangul_keys_switch_mac_input(monkeypatch, usage, vk):
+    service, backend, send = language_receiver(monkeypatch, "darwin")
+    assert send(usage, mods=Modifiers.CAPS_LOCK, virtual_key=vk)
+    assert send(usage, repeat=True, virtual_key=vk)
+    assert send(usage, KeyAction.UP, virtual_key=vk)
+    assert [(e.usage, e.action, e.modifiers) for e in backend.native_injected] == [
+        (0xE0, KeyAction.DOWN, Modifiers.CONTROL),
+        (0x2C, KeyAction.DOWN, Modifiers.CONTROL),
+        (0x2C, KeyAction.UP, Modifiers.CONTROL),
+        (0xE0, KeyAction.UP, Modifiers.NONE),
+    ]
+    assert not backend.pressed_keys
+    assert service.state is InputSessionState.BEING_CONTROLLED
+
+
+def test_other_space_shortcuts_and_normal_caps_on_windows_are_preserved(monkeypatch):
+    service, backend, send = language_receiver(monkeypatch, "win32")
+    for usage, mods in [(0x39, Modifiers.NONE), (0x2C, Modifiers.SHIFT | Modifiers.CONTROL)]:
+        assert send(usage, mods=mods)
+        assert send(usage, KeyAction.UP)
+    assert [e.usage for e in backend.native_injected] == [0x39, 0x39, 0x2C, 0x2C]
+    assert not backend.pressed_keys
+
+
 def test_input_peer_id_cannot_change_while_connected_or_active():
     service = InputService(
         FakeBus(),

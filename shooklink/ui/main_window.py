@@ -368,7 +368,7 @@ class MainWindow(QMainWindow):
         input_title.setObjectName("sectionLabel")
         self.allow_input_checkbox = QCheckBox("Allow Remote Input")
         name = "Ctrl+Option+F8" if sys.platform == "darwin" else "Scroll Lock"
-        self.input_hotkey = QLabel(f"Switch / return: {name}")
+        self.input_hotkey = QLabel(f"Switch / return: {name}\nEN / KR: Shift+Space")
         self.input_hotkey.setObjectName("inputEmergencyHelp")
         self.switch_released.connect(self._switch_input, Qt.ConnectionType.QueuedConnection)
         self.toggle_input_button = QPushButton("Toggle Remote Control")
