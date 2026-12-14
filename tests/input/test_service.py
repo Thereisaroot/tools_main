@@ -130,6 +130,46 @@ def test_switch_monitor_stays_off_without_both_native_permissions():
     assert not backend.capture_running
 
 
+@pytest.mark.parametrize("local,peer", [("win32","darwin"), ("darwin","win32"), ("win32","win32"), ("darwin","darwin")])
+def test_shortcuts_and_function_keys_across_platforms(local, peer, monkeypatch):
+    from shooklink.input.service import _encode_key
+    from shooklink.input.macos_backend import mac_keycode_to_usage, _USAGE_TO_MAC
+    from shooklink.input.windows_backend import windows_key_to_usage, _USAGE_TO_SCAN
+    import sys
+    monkeypatch.setattr(sys, "platform", local)
+    backend = FakeBackend()
+    service = InputService(FakeBus(), backend, local_peer_id="peer-a", peer_id="pending", connected=False)
+    service.set_peer_id("peer-b", platform=peer)
+    service.connection_changed(True)
+    service.set_allow_remote_input(True)
+    assert service.handle_message(input_request())
+    def send(usage, mods, action):
+        key = KeyEvent(action, usage, modifiers=mods)
+        assert service.handle_message(Message(MessageType.INPUT_KEY, _encode_key(REMOTE_SESSION, key)))
+        return backend.native_injected[-1]
+    for index, code in enumerate((122,120,99,118,96,97,98,100,101,109,103,111)):
+        usage = 0x3A + index
+        assert mac_keycode_to_usage(code) == windows_key_to_usage(0x70 + index, *_USAGE_TO_SCAN[usage]) == usage
+        assert _USAGE_TO_MAC[usage] == code
+        for action in KeyAction:
+            assert send(usage, Modifiers.SHIFT, action).usage == usage
+    for usage, target, mod, mapped in (
+        (0xE0, 0xE3, Modifiers.CONTROL, Modifiers.META),
+        (0xE3, 0xE0, Modifiers.META, Modifiers.CONTROL),
+        (0xE4, 0xE7, Modifiers.CONTROL, Modifiers.META),
+        (0xE7, 0xE4, Modifiers.META, Modifiers.CONTROL),
+        (0xE2, 0xE2, Modifiers.ALT, Modifiers.ALT),
+    ):
+        assert send(usage, mod, KeyAction.DOWN).usage == (target if local != peer else usage)
+        for action in KeyAction:
+            event = send(0x06, mod | Modifiers.SHIFT, action)
+            assert event.modifiers == (mapped if local != peer else mod) | Modifiers.SHIFT
+        assert send(usage, Modifiers.NONE, KeyAction.UP).usage == (target if local != peer else usage)
+    send(0xE0, Modifiers.CONTROL, KeyAction.DOWN)
+    service.disconnect()
+    assert not backend.pressed_keys
+
+
 def test_input_peer_id_cannot_change_while_connected_or_active():
     service = InputService(
         FakeBus(),

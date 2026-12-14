@@ -172,6 +172,8 @@ class MacOSInputBackend(BaseInputBackend):
         self._event_tap = None
         self._tap_callback_ref = None
         self._modifier_keys_down: set[int] = set()
+        self._switch_f8_down = False
+        self._switch_waiting = False
         self._mouse_anchor_position: tuple[int, int] | None = None
         self._mouse_anchor_rect: Rect | None = None
         self._tap_generation_number = 0
@@ -185,8 +187,13 @@ class MacOSInputBackend(BaseInputBackend):
 
         capture = bool(Quartz.CGPreflightListenEventAccess())
         inject = bool(ApplicationServices.AXIsProcessTrusted())
-        detail = "ready" if capture and inject else "Accessibility/Input Monitoring required"
-        return PermissionStatus(capture, inject, detail)
+        missing = []
+        if not inject:
+            missing.append("Accessibility")
+        if not capture:
+            missing.append("Input Monitoring")
+        detail = " / ".join(missing) + " required" if missing else "ready"
+        return PermissionStatus(not missing, not missing, detail)
 
     def monitors(self) -> tuple[Monitor, ...]:
         if sys.platform != "darwin":
@@ -245,6 +252,8 @@ class MacOSInputBackend(BaseInputBackend):
             raise RuntimeError("macOS event tap failed") from generation.error
 
     def _reset_capture_local_state(self) -> None:
+        self._switch_f8_down = False
+        self._switch_waiting = False
         self._modifier_keys_down.clear()
         self._mouse_anchor_position = None
         self._mouse_anchor_rect = None
@@ -362,7 +371,7 @@ class MacOSInputBackend(BaseInputBackend):
                 Quartz.kCGEventScrollWheel,
             )
             if self.hotkey_only:
-                event_types = (Quartz.kCGEventKeyDown, Quartz.kCGEventKeyUp)
+                event_types = (Quartz.kCGEventKeyDown, Quartz.kCGEventKeyUp, Quartz.kCGEventFlagsChanged)
             mask = sum(1 << event_type for event_type in event_types)
             generation.callback_ref = (
                 lambda proxy, event_type, event, context: self._tap_callback(
@@ -435,10 +444,10 @@ class MacOSInputBackend(BaseInputBackend):
             if event_tap is not None:
                 Quartz.CGEventTapEnable(event_tap, True)
             return event
+        if self.toggle_usage is not None and self._switch_chord(event_type, event, Quartz):
+            return None
         if self.hotkey_only:
-            keycode = Quartz.CGEventGetIntegerValueField(event, Quartz.kCGKeyboardEventKeycode)
-            if mac_keycode_to_usage(int(keycode)) != self.toggle_usage:
-                return event
+            return event
         normalized = self._normalize_event(event_type, event, Quartz)
         if normalized is None:
             return event
@@ -451,6 +460,36 @@ class MacOSInputBackend(BaseInputBackend):
         if self._capture_suppress:
             return None
         return event
+
+    def _switch_chord(self, kind, event, quartz) -> bool:
+        # Represent the Mac switch as local Scroll Lock, leaving actual F8 free.
+        if kind not in (quartz.kCGEventKeyDown, quartz.kCGEventKeyUp, quartz.kCGEventFlagsChanged):
+            return False
+        get = quartz.CGEventGetIntegerValueField
+        if get(event, quartz.kCGEventSourceUserData) == INJECTION_MARKER:
+            return False
+        mask = quartz.kCGEventFlagMaskControl | quartz.kCGEventFlagMaskAlternate
+        if kind == quartz.kCGEventFlagsChanged:
+            if self._switch_waiting and not quartz.CGEventGetFlags(event) & mask:
+                self._switch_waiting = False
+                self.emit_captured(KeyEvent(KeyAction.UP, self.toggle_usage))
+            return False
+        if get(event, quartz.kCGKeyboardEventKeycode) != 100:
+            return False
+        held = quartz.CGEventGetFlags(event) & mask
+        if kind == quartz.kCGEventKeyDown:
+            if not get(event, quartz.kCGKeyboardEventAutorepeat) and held == mask:
+                self._switch_f8_down = True
+                self.emit_captured(KeyEvent(KeyAction.DOWN, self.toggle_usage))
+            return self._switch_f8_down
+        if not self._switch_f8_down:
+            return False
+        self._switch_f8_down = False
+        # Starting suppression before the local modifier releases can strand them.
+        self._switch_waiting = bool(self.hotkey_only and held)
+        if not self._switch_waiting:
+            self.emit_captured(KeyEvent(KeyAction.UP, self.toggle_usage))
+        return True
 
     def _normalize_event(self, event_type: int, event: Any, quartz) -> InputEvent | None:
         marker = quartz.CGEventGetIntegerValueField(
@@ -622,6 +661,25 @@ class MacOSInputBackend(BaseInputBackend):
             )
         if quartz_event is None:
             raise TypeError("unsupported macOS input event")
+        # Private Quartz sources do not inherit the remote keyboard state.
+        pressed = set(self._pressed_keys)
+        mods = Modifiers.NONE
+        if isinstance(event, KeyEvent):
+            if event.action is KeyAction.DOWN:
+                pressed.add(event.usage)
+                mods = event.modifiers
+            else:
+                pressed.discard(event.usage)
+        flags = 0
+        for usage, bit, flag in (
+            (0xE0, Modifiers.CONTROL, Quartz.kCGEventFlagMaskControl),
+            (0xE1, Modifiers.SHIFT, Quartz.kCGEventFlagMaskShift),
+            (0xE2, Modifiers.ALT, Quartz.kCGEventFlagMaskAlternate),
+            (0xE3, Modifiers.META, Quartz.kCGEventFlagMaskCommand),
+        ):
+            if usage in pressed or usage + 4 in pressed or mods & bit:
+                flags |= flag
+        Quartz.CGEventSetFlags(quartz_event, flags)
         Quartz.CGEventSetIntegerValueField(
             quartz_event,
             Quartz.kCGEventSourceUserData,

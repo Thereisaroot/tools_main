@@ -852,7 +852,9 @@ def test_global_switch_key_uses_manual_toggle_and_ignores_stale_release(qtbot):
     qtbot.addWidget(window)
 
     assert not hasattr(window, "auto_edge_checkbox")
-    assert {0x41: "F8", 0x47: "Scroll Lock"}[service.toggle_usage] in window.input_hotkey.text()
+    import sys
+    assert service.toggle_usage == 0x47
+    assert ("Ctrl+Option+F8" if sys.platform == "darwin" else "Scroll Lock") in window.input_hotkey.text()
     window._input_feature_available = True
     service.toggle(None)
     qtbot.waitUntil(lambda: service.requests == 1)

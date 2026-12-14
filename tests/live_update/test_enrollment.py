@@ -50,6 +50,7 @@ def test_local_click_enrolls_only_the_connected_trusted_publisher(tmp_path, qtbo
         with pytest.raises(CoreError):
             win.allow_peer_updates(replace(ready, features=frozenset({FEATURE})))
         win.input.set_allow_remote_input(True)
+        assert win.updates._report()["allow_input"] is True
         mac.input.request_control()
         assert wait_for(lambda: win.input.state is InputSessionState.BEING_CONTROLLED)
         with pytest.raises(CoreError, match="input session"):

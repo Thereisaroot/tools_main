@@ -168,7 +168,13 @@ application to control the peer. Use the same key again to return, or use
 `Toggle Remote Control`. The receiving keyboard's switch key also stops sharing.
 
 - Windows: `Scroll Lock`
-- macOS: `F8` (use `Fn+F8` if the top row controls media)
+- macOS: `Control+Option+F8` (also hold `Fn` if the top row controls media)
+
+Across macOS and Windows, Command maps to Ctrl, Control to the Windows key,
+and Option to Alt, in both directions. For example, Windows Ctrl+C copies
+on a Mac, while Win+C sends Control+C for terminal interrupt. Shift and F1
+through F12 stay physical, including bare F8. Use Fn as needed to generate
+function keys instead of media keys. Same-platform sessions do not remap.
 
 The switch key stays local. A held key switches only once, on release.
 Crossing monitor boundaries never starts or ends control; saved Auto Edge

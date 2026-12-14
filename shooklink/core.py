@@ -1011,7 +1011,7 @@ class ShookLinkCore:
             self._cancel_handshake_retry_locked(connection)
             bind_input = self.input is not None and not connection.input_bound
         if bind_input and self.input is not None:
-            self.input.set_peer_id(peer_id)
+            self.input.set_peer_id(peer_id, platform=metadata["platform"])
             self.input.connection_changed(True)
             with self._lock:
                 current = self._connection

@@ -58,26 +58,69 @@ def test_macos_injection_requires_capture_and_injection_permissions(
     assert backend.pressed_keys == frozenset()
 
 
-def test_f8_switch_does_not_translate_or_consume_other_keys(monkeypatch):
+def test_mac_permission_names_the_missing_grant(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setitem(sys.modules, "ApplicationServices", SimpleNamespace(AXIsProcessTrusted=lambda: True))
+    monkeypatch.setitem(sys.modules, "Quartz", SimpleNamespace(CGPreflightListenEventAccess=lambda: False))
+    status = MacOSInputBackend().permission_status()
+    assert status.detail == "Input Monitoring required"
+    assert not status.inject_allowed
+
+
+def test_mac_switch_reserves_ctrl_option_f8_not_plain_f8(monkeypatch):
+    flags = 0
     quartz = SimpleNamespace(
         kCGEventTapDisabledByTimeout=-1, kCGEventTapDisabledByUserInput=-2,
         kCGEventKeyDown=10, kCGEventKeyUp=11, kCGEventFlagsChanged=12,
         kCGKeyboardEventKeycode=1, kCGEventSourceUserData=2, kCGKeyboardEventAutorepeat=3,
         CGEventGetIntegerValueField=lambda e, field: e if field == 1 else 0,
-        CGEventGetFlags=lambda e: 0,
+        CGEventGetFlags=lambda e: flags,
+        CGEventKeyboardGetUnicodeString=lambda *_: (0, ""),
         kCGEventFlagMaskShift=1, kCGEventFlagMaskControl=2, kCGEventFlagMaskAlternate=4,
         kCGEventFlagMaskCommand=8, kCGEventFlagMaskAlphaShift=16,
     )
     monkeypatch.setitem(sys.modules, "Quartz", quartz)
     backend = MacOSInputBackend()
-    backend.toggle_usage = 0x41
+    backend.toggle_usage = 0x47
     monkeypatch.setattr(backend, "_start_native_capture", lambda suppress: None)
     events = []
     backend.start_capture(events.append, lambda _: None)
     assert backend._tap_callback(None, 10, 12, None) == 12
+    assert backend._tap_callback(None, 10, 100, None) == 100
+    flags = 2 | 4
     for action in (10, 10, 11):
         assert backend._tap_callback(None, action, 100, None) is None
-    assert [e.usage for e in events] == [0x41]
+    assert not events
+    flags = 0
+    assert backend._tap_callback(None, 12, 59, None) == 59
+    assert [e.usage for e in events] == [0x47]
+    backend._capture_suppress = True
+    for action in (10, 11):
+        assert backend._tap_callback(None, action, 100, None) is None
+    assert [e.usage for e in events] == [0x47, 0x41, 0x41]
+
+
+def test_quartz_injection_sets_flags_for_shortcuts_and_clears_on_release(monkeypatch):
+    from shooklink.input.events import Modifiers
+    sent = []
+    quartz = SimpleNamespace(
+        kCGEventSourceStatePrivate=0, kCGHIDEventTap=0, kCGEventSourceUserData=1,
+        kCGEventFlagMaskShift=1, kCGEventFlagMaskControl=2, kCGEventFlagMaskAlternate=4,
+        kCGEventFlagMaskCommand=8, kCGEventFlagMaskAlphaShift=16,
+        CGEventSourceCreate=lambda _: object(),
+        CGEventCreateKeyboardEvent=lambda _, code, down: [code, down],
+        CGEventSetFlags=lambda e, flags: e.append(flags),
+        CGEventSetIntegerValueField=lambda *_: None, CGEventPost=lambda _, e: sent.append(e),
+    )
+    monkeypatch.setitem(sys.modules, "Quartz", quartz)
+    backend = MacOSInputBackend()
+    monkeypatch.setattr(backend, "_require_input_permissions", lambda: None)
+    backend.inject(KeyEvent(KeyAction.DOWN, 0xE3, modifiers=Modifiers.META))
+    backend.inject(KeyEvent(KeyAction.DOWN, 0x06, modifiers=Modifiers.META | Modifiers.SHIFT))
+    backend.release_all()
+    assert sent[0] == [55, True, 8]
+    assert sent[1] == [8, True, 9]
+    assert all(not e[1] and not e[2] for e in sent[2:])
 
 
 def test_macos_suppressed_capture_starts_at_current_monitor_center(monkeypatch):

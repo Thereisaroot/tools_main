@@ -363,7 +363,7 @@ class MainWindow(QMainWindow):
         input_title = QLabel("INPUT SHARE")
         input_title.setObjectName("sectionLabel")
         self.allow_input_checkbox = QCheckBox("Allow Remote Input")
-        usage, name = (0x41, "F8 (Fn+F8)") if sys.platform == "darwin" else (0x47, "Scroll Lock")
+        name = "Ctrl+Option+F8" if sys.platform == "darwin" else "Scroll Lock"
         self.input_hotkey = QLabel(f"Switch / return: {name}")
         self.input_hotkey.setObjectName("inputEmergencyHelp")
         self.switch_released.connect(self._switch_input, Qt.ConnectionType.QueuedConnection)
@@ -392,7 +392,7 @@ class MainWindow(QMainWindow):
             self.allow_input_checkbox.setChecked(
                 self._input_service.allow_remote_input
             )
-            self._input_service.configure_toggle(usage, self.switch_released.emit)
+            self._input_service.configure_toggle(0x47, self.switch_released.emit)
             try:
                 permission = self._input_service.permission_status()
                 self.input_permission_status.setText(permission.detail)

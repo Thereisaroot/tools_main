@@ -78,6 +78,7 @@ class UpdateService:
         return dict(details, revision=self.revision, instance=self.instance,
                     platform=sys.platform, idle=self.idle_for_update(),
                     allow_remote_shell=self.core.shell.allow_remote_shell,
+                    allow_input=bool(self.core.input and self.core.input.allow_remote_input),
                     reliable_shell_input=self.core.reliable_shell_input)
 
     def handle_message(self, message):

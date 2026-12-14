@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any, Protocol
 
@@ -129,6 +130,7 @@ class InputService:
         self._backend = backend
         self.local_peer_id = local_peer_id
         self.peer_id = peer_id
+        self._swap_shortcuts = False
         self._peer_side = peer_side
         self._auto_edge_enabled = auto_edge_enabled
         self._toggle_callback: Callable[[str | None], None] | None = None
@@ -245,7 +247,7 @@ class InputService:
             self._session_peer_side = normalized
             self._reset_edge_hold_locked()
 
-    def set_peer_id(self, peer_id: str) -> None:
+    def set_peer_id(self, peer_id: str, *, platform: str = "") -> None:
         _validate_peer_id(peer_id)
         if peer_id == self.local_peer_id:
             raise ValueError("local and remote peer IDs must differ")
@@ -261,6 +263,7 @@ class InputService:
                     "peer identity can change only while disconnected and idle"
                 )
             self.peer_id = peer_id
+            self._swap_shortcuts = {sys.platform, platform} == {"darwin", "win32"}
 
     def set_auto_edge_enabled(self, enabled: bool) -> None:
         if not isinstance(enabled, bool):
@@ -762,6 +765,16 @@ class InputService:
             )
         except (TypeError, ValueError) as error:
             raise InputProtocolError("input key payload is invalid") from error
+        if self._swap_shortcuts:
+            # Native scan codes are not portable (e.g. Mac Fn is not a PC key).
+            if not event.usage:
+                return
+            mods = event.modifiers
+            pair = Modifiers.CONTROL | Modifiers.META
+            if mods & pair in (Modifiers.CONTROL, Modifiers.META):
+                mods ^= pair
+            usage = {0xE0: 0xE3, 0xE3: 0xE0, 0xE4: 0xE7, 0xE7: 0xE4}.get(event.usage, event.usage)
+            event = replace(event, usage=usage, modifiers=mods, scan_code=0, virtual_key=0)
         self._inject(event, session_id)
 
     def _handle_button(self, message: Message) -> None:
