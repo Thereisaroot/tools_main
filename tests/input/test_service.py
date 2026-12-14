@@ -72,6 +72,64 @@ def test_disconnected_input_service_can_bind_authenticated_peer_before_connect()
     assert service.state is InputSessionState.BEING_CONTROLLED
 
 
+@pytest.mark.parametrize("usage", [0x41, 0x47])
+def test_manual_hotkey_is_local_once_per_release_and_edges_never_switch(usage):
+    bus, backend = FakeBus(trusted=False), FakeBackend()
+    service = InputService(bus, backend, local_peer_id="peer-a", peer_id="peer-b",
+                           connected=False)
+    toggles = []
+    service.configure_toggle(usage, toggles.append)
+    service.connection_changed(True)
+    assert not backend.capture_running
+    bus.trusted = True
+    service.connection_changed(True)
+    assert backend.hotkey_only
+    backend.capture(PointerMotionEvent(30, 0))
+    assert not bus.sent and not backend.monitor_calls
+    assert not backend.emit_captured(KeyEvent(KeyAction.DOWN, 4))
+    for action in KeyAction:
+        backend.capture(KeyEvent(action, usage, injected=True))
+    assert not toggles
+
+    def press():
+        assert backend.emit_captured(KeyEvent(KeyAction.DOWN, usage))
+        assert backend.emit_captured(KeyEvent(KeyAction.DOWN, usage, repeat=True))
+        assert backend.emit_captured(KeyEvent(KeyAction.UP, usage))
+
+    press()
+    assert toggles == [None]
+    session = service.request_control()
+    service.handle_message(input_accept(session, rectangles=(
+        Rect(-200, 20, 200, 100), Rect(0, 0, 200, 100))))
+    assert not backend.hotkey_only
+    for _ in range(20):
+        backend.capture(PointerMotionEvent(-80, 0))
+    assert service.state is InputSessionState.CONTROLLING
+    press()
+    assert toggles == [None, session]
+    assert not any(m.message_type is MessageType.INPUT_KEY for m, *_ in bus.sent)
+    service.stop_control()
+    assert backend.warps[-1] == (99, 50)
+    assert backend.capture_running and backend.hotkey_only
+    service.set_allow_remote_input(True)
+    assert service.handle_message(input_request())
+    assert backend.hotkey_only
+    press()
+    assert toggles[-1] == REMOTE_SESSION
+    service.disconnect()
+    assert not backend.capture_running
+
+
+def test_switch_monitor_stays_off_without_both_native_permissions():
+    backend = FakeBackend()
+    backend.inject_allowed = False
+    service = InputService(FakeBus(), backend, local_peer_id="peer-a", peer_id="peer-b",
+                           connected=False)
+    service.configure_toggle(0x41, lambda _: None)
+    service.connection_changed(True)
+    assert not backend.capture_running
+
+
 def test_input_peer_id_cannot_change_while_connected_or_active():
     service = InputService(
         FakeBus(),

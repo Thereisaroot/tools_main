@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 import time
@@ -130,6 +131,7 @@ class InputService:
         self.peer_id = peer_id
         self._peer_side = peer_side
         self._auto_edge_enabled = auto_edge_enabled
+        self._toggle_callback: Callable[[str | None], None] | None = None
         self._clock = clock
         self._session_factory = session_factory
         self._lock = threading.RLock()
@@ -213,6 +215,15 @@ class InputService:
             except ValueError:
                 pass
 
+    def configure_toggle(self, usage: int, callback: Callable[[str | None], None]) -> None:
+        """Configure the local switch before connecting; never switch on a hook thread."""
+        with self._lock:
+            if self._connected or self._closed:
+                raise InputUnavailable("configure the switch key before connecting")
+            self._auto_edge_enabled = False
+            self._backend.toggle_usage = usage
+            self._toggle_callback = callback
+
     def set_allow_remote_input(self, allowed: bool) -> None:
         if not isinstance(allowed, bool):
             raise TypeError("remote input permission must be a boolean")
@@ -256,6 +267,8 @@ class InputService:
             raise TypeError("auto edge setting must be a boolean")
         with self._lock:
             previous = self._auto_edge_enabled
+            if enabled and self._toggle_callback is not None:
+                raise InputUnavailable("automatic edge switching is disabled")
             self._auto_edge_enabled = enabled
             self._reset_edge_hold_locked()
         try:
@@ -290,8 +303,12 @@ class InputService:
                 *position,
             ):
                 raise InputUnavailable("pointer is no longer on the configured edge")
-            fraction = _entry_fraction(local_topology, side, position)
-            return_position = _return_position(local_topology, side, position)
+            fraction = _entry_fraction(local_topology, side, position) if enter_from_edge else 0.5
+            return_position = (
+                local_topology.nearest_point(*position)
+                if self._toggle_callback is not None
+                else _return_position(local_topology, side, position)
+            )
             session_id = self._session_factory()
             _validate_session_id(session_id)
             self._state = InputSessionState.REQUESTING
@@ -303,7 +320,8 @@ class InputService:
             self._local_session_topology = local_topology
             self._reset_edge_hold_locked()
         try:
-            self._stop_capture_if_running()
+            if self._toggle_callback is None:
+                self._stop_capture_if_running()
         except BaseException:
             self._clear_session(session_id)
             raise
@@ -374,7 +392,12 @@ class InputService:
             return
         with self._lock:
             self._connected = True
-        self._refresh_idle_capture()
+        try:
+            self._refresh_idle_capture()
+        except (OSError, RuntimeError):
+            if self._toggle_callback is None:
+                raise
+            logging.getLogger(__name__).exception("Global input switch unavailable")
 
     def disconnect(self) -> None:
         with self._lock:
@@ -503,7 +526,8 @@ class InputService:
             self._send_busy(session_id, reason)
             return
         try:
-            self._stop_capture_if_running()
+            if self._toggle_callback is None:
+                self._stop_capture_if_running()
             self._backend.release_all()
         except Exception:
             with self._lock:
@@ -607,6 +631,7 @@ class InputService:
             self._last_received_motion_sequence = 0
             return_position = self._local_return_position
         try:
+            self._stop_capture_if_running()
             self._start_capture(
                 self._captured_event,
                 self._emergency_stop,
@@ -859,6 +884,12 @@ class InputService:
                 if self._capture_transition_depth:
                     return
                 state = self._state
+                session = self._session_id
+                toggle = self._toggle_callback
+            if (toggle is not None and isinstance(event, KeyEvent)
+                    and event.usage == self._backend.toggle_usage):
+                toggle(session)
+                return
             if state is InputSessionState.IDLE:
                 self._captured_idle_event(event)
             elif state is InputSessionState.CONTROLLING:
@@ -1194,9 +1225,11 @@ class InputService:
                     not self._closed
                     and self._connected
                     and self._bus.trusted
-                    and self._auto_edge_enabled
-                    and self._backend.permission_status().capture_allowed
+                    and (self._auto_edge_enabled or self._toggle_callback is not None)
                 )
+                if should_capture:
+                    status = self._backend.permission_status()
+                    should_capture = status.capture_allowed and status.inject_allowed
                 running = self._backend.capture_running
             if should_capture and not running:
                 self._perform_capture_transition(

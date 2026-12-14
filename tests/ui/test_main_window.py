@@ -152,6 +152,11 @@ class FakeInputService:
         self.requests = 0
         self.stops = []
         self.connection_changes = []
+        self.active_session_id = None
+
+    def configure_toggle(self, usage, callback):
+        self.toggle_usage = usage
+        self.toggle = callback
 
     def permission_status(self):
         return PermissionStatus(True, True, "ready")
@@ -786,15 +791,11 @@ def test_input_share_controls_state_and_leave_chat_file_actions_enabled(qtbot, t
     window.show()
 
     assert window.input_permission_status.text() == "ready"
-    assert window.peer_side_combo.currentText() == "Right"
     qtbot.mouseClick(window.allow_input_checkbox, Qt.MouseButton.LeftButton)
-    window.peer_side_combo.setCurrentText("Left")
-    qtbot.mouseClick(window.auto_edge_checkbox, Qt.MouseButton.LeftButton)
     qtbot.mouseClick(window.toggle_input_button, Qt.MouseButton.LeftButton)
 
     assert input_service.allowed is True
-    assert input_service.peer_side is Side.LEFT
-    assert input_service.auto_edge_enabled is True
+    assert not input_service.auto_edge_enabled
     assert input_service.requests == 1
     assert window.input_status.text() == "Requesting remote control"
 
@@ -840,17 +841,26 @@ def test_authorization_checkboxes_restore_service_state_and_emit_preferences(qtb
     assert len(changes) == 2
 
 
-def test_auto_edge_control_explains_its_local_direction(qtbot):
+def test_global_switch_key_uses_manual_toggle_and_ignores_stale_release(qtbot):
+    service = FakeInputService()
     window = MainWindow(
         ChatService(FakeBus()),
         None,
         None,
-        FakeInputService(),
+        service,
     )
     qtbot.addWidget(window)
 
-    assert "This Computer -> Peer" in window.auto_edge_checkbox.text()
-    assert "Return works" in window.auto_edge_checkbox.toolTip()
+    assert not hasattr(window, "auto_edge_checkbox")
+    assert {0x41: "F8", 0x47: "Scroll Lock"}[service.toggle_usage] in window.input_hotkey.text()
+    window._input_feature_available = True
+    service.toggle(None)
+    qtbot.waitUntil(lambda: service.requests == 1)
+    service.active_session_id = "1" * 32
+    service.toggle(None)
+    service.toggle(service.active_session_id)
+    qtbot.waitUntil(lambda: service.stops == ["manual"])
+    assert service.requests == 1
 
 
 def test_being_controlled_state_is_visible_and_listener_is_removed_on_close(qtbot):

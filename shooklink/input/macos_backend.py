@@ -361,6 +361,8 @@ class MacOSInputBackend(BaseInputBackend):
                 Quartz.kCGEventOtherMouseUp,
                 Quartz.kCGEventScrollWheel,
             )
+            if self.hotkey_only:
+                event_types = (Quartz.kCGEventKeyDown, Quartz.kCGEventKeyUp)
             mask = sum(1 << event_type for event_type in event_types)
             generation.callback_ref = (
                 lambda proxy, event_type, event, context: self._tap_callback(
@@ -433,6 +435,10 @@ class MacOSInputBackend(BaseInputBackend):
             if event_tap is not None:
                 Quartz.CGEventTapEnable(event_tap, True)
             return event
+        if self.hotkey_only:
+            keycode = Quartz.CGEventGetIntegerValueField(event, Quartz.kCGKeyboardEventKeycode)
+            if mac_keycode_to_usage(int(keycode)) != self.toggle_usage:
+                return event
         normalized = self._normalize_event(event_type, event, Quartz)
         if normalized is None:
             return event
@@ -479,9 +485,11 @@ class MacOSInputBackend(BaseInputBackend):
                     if event_type == quartz.kCGEventKeyDown
                     else KeyAction.UP
                 )
-            unicode_result = quartz.CGEventKeyboardGetUnicodeString(event, 16, None, None)
-            text = unicode_result[1] if unicode_result else ""
             usage = mac_keycode_to_usage(keycode)
+            text = ""
+            if usage != self.toggle_usage:
+                unicode_result = quartz.CGEventKeyboardGetUnicodeString(event, 16, None, None)
+                text = unicode_result[1] if unicode_result else ""
             return KeyEvent(
                 action,
                 usage,

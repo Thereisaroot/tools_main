@@ -498,10 +498,11 @@ class WindowsInputBackend(BaseInputBackend):
                 generation.keyboard_callback_ref,
             )
             self._publish_hook_generation(generation)
-            generation.mouse_hook = api.install_hook(
-                14,
-                generation.mouse_callback_ref,
-            )
+            if not self.hotkey_only:
+                generation.mouse_hook = api.install_hook(
+                    14,
+                    generation.mouse_callback_ref,
+                )
             self._publish_hook_generation(generation)
             generation.ready.set()
             api.message_loop(
@@ -541,6 +542,8 @@ class WindowsInputBackend(BaseInputBackend):
         if code < 0:
             return api.call_next(hook, code, message, pointer)
         data = api.keyboard_data(pointer)
+        if self.hotkey_only and data.vkCode != 0x91:  # VK_SCROLL
+            return api.call_next(hook, code, message, pointer)
         action = (
             KeyAction.DOWN
             if message in (0x0100, 0x0104)
@@ -560,7 +563,7 @@ class WindowsInputBackend(BaseInputBackend):
                 int(data.scanCode),
                 self._translation_key_state(int(data.vkCode), action),
             )
-            if action is KeyAction.DOWN
+            if action is KeyAction.DOWN and usage != self.toggle_usage
             else ""
         )
         self_injected = int(data.dwExtraInfo) == INJECTION_MARKER

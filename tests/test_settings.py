@@ -90,7 +90,15 @@ def test_shell_is_on_when_no_shell_preference_was_saved(tmp_path, contents):
 
     settings = SettingsStore(path).load()
     assert settings.allow_remote_shell is True
-    assert settings.allow_input is False
+    assert settings.allow_input is True
+
+
+def test_legacy_edge_is_ignored_and_manual_input_opt_out_is_preserved(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text('{"auto_edge_enabled":true,"allow_input":false}')
+    settings = SettingsStore(path).load()
+    assert not settings.auto_edge_enabled
+    assert not settings.allow_input
 
 
 def test_saved_shell_opt_out_survives_restart(tmp_path):
@@ -105,7 +113,7 @@ def test_corrupt_settings_do_not_grant_shell_access(tmp_path, contents):
     path = tmp_path / "settings.json"
     path.write_text(contents, encoding="utf-8")
 
-    assert SettingsStore(path).load() == AppSettings(allow_remote_shell=False)
+    assert SettingsStore(path).load() == AppSettings(allow_remote_shell=False, allow_input=False)
 
 
 def test_app_settings_is_frozen():

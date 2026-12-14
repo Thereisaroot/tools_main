@@ -163,20 +163,20 @@ older peers continue to receive the original bytes.
 
 ## Keyboard and Mouse Sharing
 
-Enable `Allow Remote Input` on the computer that may be controlled. Choose which
-side of the local desktop touches the peer, then use `Toggle Remote Control` or
-enable `Auto Edge (This Computer -> Peer)`. Input permission is local, requires
-trust, and its local checkbox state is restored on restart.
+Once both peers are trusted, press and release the local switch key from any
+application to control the peer. Use the same key again to return, or use
+`Toggle Remote Control`. The receiving keyboard's switch key also stops sharing.
 
-Auto edge is a controller-side option. To use one computer's physical mouse to
-enter the peer and return, enable auto edge only on that controller; the peer
-only needs `Allow Remote Input`. To let either computer initiate from its own
-physical mouse, enable auto edge on both and configure mirrored sides, such as
-`Right` on one computer and `Left` on the other.
+- Windows: `Scroll Lock`
+- macOS: `F8` (use `Fn+F8` if the top row controls media)
 
-Automatic return is disabled when Auto Edge is off. When enabled, the remote
-pointer must reach the peer's real multi-monitor outer edge and continue moving
-outward through a small resistance zone before control returns locally.
+The switch key stays local. A held key switches only once, on release.
+Crossing monitor boundaries never starts or ends control; saved Auto Edge
+settings are ignored. The remote cursor starts where it was left.
+
+`Allow Remote Input` defaults to on for trusted connections. Uncheck it to
+block incoming control; an explicit opt-out survives restarts. This setting
+does not grant OS permissions or change remote shell access.
 
 While input capture is active, these local emergency shortcuts are consumed
 before they can be sent to the peer:

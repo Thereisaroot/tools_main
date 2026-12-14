@@ -122,6 +122,21 @@ def test_win32_api_checks_monitor_enumeration_failure(win32_api):
         api.enumerate_monitors()
 
 
+def test_scroll_lock_switch_does_not_translate_or_consume_other_keys(monkeypatch):
+    backend = WindowsInputBackend()
+    backend.toggle_usage = 0x47
+    backend._api = SimpleNamespace(keyboard_data=lambda data: data, call_next=lambda *_: 77)
+    monkeypatch.setattr(backend, "_start_native_capture", lambda suppress: None)
+    events = []
+    backend.start_capture(events.append, lambda _: None)
+    letter = SimpleNamespace(vkCode=0x41, scanCode=0x1E, flags=0, dwExtraInfo=0)
+    switch = SimpleNamespace(vkCode=0x91, scanCode=0x46, flags=0, dwExtraInfo=0)
+    assert backend._keyboard_callback(0, 0x0100, letter) == 77
+    for message in (0x0100, 0x0100, 0x0101):
+        assert backend._keyboard_callback(0, message, switch) == 1
+    assert [e.usage for e in events] == [0x47]
+
+
 def test_windows_keyboard_callback_preserves_translated_text():
     class CallbackBackend(WindowsInputBackend):
         def _start_native_capture(self, suppress):

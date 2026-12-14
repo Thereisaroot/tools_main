@@ -34,8 +34,14 @@ class BaseInputBackend:
         self._emergency_callback: Callable[[str], None] | None = None
         self._capture_suppress = False
         self._capture_running = False
+        self.toggle_usage: int | None = None
+        self._toggle_down = False
         self._pressed_keys: dict[int, KeyEvent] = {}
         self._pressed_buttons: dict[MouseButton, MouseButtonEvent] = {}
+
+    @property
+    def hotkey_only(self) -> bool:
+        return self.toggle_usage is not None and not self._capture_suppress
 
     @property
     def capture_running(self) -> bool:
@@ -105,6 +111,8 @@ class BaseInputBackend:
             (KeyEvent, MouseButtonEvent),
         ) and not hasattr(event, "injected"):
             raise TypeError("event must be a normalized input event")
+        if self.hotkey_only and (event.injected or event.self_injected):
+            return False
         if event.self_injected:
             return True
         with self._backend_lock:
@@ -112,6 +120,23 @@ class BaseInputBackend:
                 return False
             callback = self._capture_callback
             emergency = self._emergency_callback
+            toggle = isinstance(event, KeyEvent) and event.usage == self.toggle_usage
+            if toggle:
+                if event.injected:
+                    return False
+                if event.action is KeyAction.DOWN:
+                    if not event.repeat:
+                        self._toggle_down = True
+                    return True
+                if not self._toggle_down:
+                    return True
+                self._toggle_down = False
+            elif self.hotkey_only:
+                return False
+        if toggle:
+            if callback is not None:
+                callback(event)
+            return True
         emergency_action = _emergency_action(event)
         if emergency_action is not None:
             if emergency is not None:
@@ -147,6 +172,7 @@ class BaseInputBackend:
                 self._pressed_buttons.pop(event.button, None)
 
     def _clear_capture_state(self) -> None:
+        self._toggle_down = False
         self._capture_running = False
         self._capture_callback = None
         self._emergency_callback = None

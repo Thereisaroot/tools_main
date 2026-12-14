@@ -25,7 +25,7 @@ class AppSettings:
     auto_edge_enabled: bool = False
     download_dir: str = field(default_factory=_default_download_dir)
     allow_remote_shell: bool = True
-    allow_input: bool = False
+    allow_input: bool = True
 
 
 class SettingsStore:
@@ -43,14 +43,12 @@ class SettingsStore:
 
         if not isinstance(raw, dict):
             # An unreadable profile may contain a saved opt-out.
-            return AppSettings(allow_remote_shell=False)
+            return AppSettings(allow_remote_shell=False, allow_input=False)
 
         last_port = raw.get("last_port")
         baud_rate = raw.get("baud_rate")
         peer_side = raw.get("peer_side")
-        auto_edge_enabled = raw.get("auto_edge_enabled")
         download_dir = raw.get("download_dir")
-        allow_input = raw.get("allow_input")
 
         return AppSettings(
             last_port=last_port if isinstance(last_port, str) else defaults.last_port,
@@ -65,22 +63,15 @@ class SettingsStore:
                 if isinstance(peer_side, str) and peer_side in VALID_PEER_SIDES
                 else defaults.peer_side
             ),
-            auto_edge_enabled=(
-                auto_edge_enabled
-                if isinstance(auto_edge_enabled, bool)
-                else defaults.auto_edge_enabled
-            ),
+            # Never restore legacy automatic switching on multi-display desktops.
+            auto_edge_enabled=False,
             download_dir=(
                 download_dir
                 if isinstance(download_dir, str) and download_dir
                 else defaults.download_dir
             ),
             allow_remote_shell=raw.get("allow_remote_shell", defaults.allow_remote_shell) is True,
-            allow_input=(
-                allow_input
-                if isinstance(allow_input, bool)
-                else defaults.allow_input
-            ),
+            allow_input=raw.get("allow_input", defaults.allow_input) is True,
         )
 
     def save(self, settings: AppSettings) -> None:

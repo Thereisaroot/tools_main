@@ -109,7 +109,7 @@ class ShellUiService(Protocol):
 class InputUiService(Protocol):
     state: InputSessionState
     peer_side: Side
-    auto_edge_enabled: bool
+    active_session_id: str | None
     allow_remote_input: bool
 
     def permission_status(self) -> PermissionStatus: ...
@@ -120,9 +120,7 @@ class InputUiService(Protocol):
 
     def set_allow_remote_input(self, allowed: bool) -> None: ...
 
-    def set_peer_side(self, side: Side | str) -> None: ...
-
-    def set_auto_edge_enabled(self, enabled: bool) -> None: ...
+    def configure_toggle(self, usage: int, callback) -> None: ...
 
     def request_control(self) -> str: ...
 
@@ -179,6 +177,7 @@ class MainWindow(QMainWindow):
     trust_requested = Signal(int, str)
     allow_updates_requested = Signal(object)
     emergency_exit_requested = Signal()
+    switch_released = Signal(object)
     preferences_changed = Signal()
     incoming_message = Signal(object)
     file_progress = Signal(object)
@@ -364,15 +363,10 @@ class MainWindow(QMainWindow):
         input_title = QLabel("INPUT SHARE")
         input_title.setObjectName("sectionLabel")
         self.allow_input_checkbox = QCheckBox("Allow Remote Input")
-        peer_side_label = QLabel("PEER SIDE")
-        self.peer_side_combo = QComboBox()
-        self.peer_side_combo.addItems(["Right", "Left", "Top", "Bottom"])
-        self.auto_edge_checkbox = QCheckBox("Auto Edge (This Computer -> Peer)")
-        self.auto_edge_checkbox.setToolTip(
-            "Enable this on the computer whose mouse starts control. "
-            "Return works only while Auto Edge is enabled and requires a short "
-            "outward push at the peer's real outer edge."
-        )
+        usage, name = (0x41, "F8 (Fn+F8)") if sys.platform == "darwin" else (0x47, "Scroll Lock")
+        self.input_hotkey = QLabel(f"Switch / return: {name}")
+        self.input_hotkey.setObjectName("inputEmergencyHelp")
+        self.switch_released.connect(self._switch_input, Qt.ConnectionType.QueuedConnection)
         self.toggle_input_button = QPushButton("Toggle Remote Control")
         self.toggle_input_button.clicked.connect(self._toggle_input_control)
         self.input_status = QLabel("Idle")
@@ -385,29 +379,20 @@ class MainWindow(QMainWindow):
         self.input_emergency_help.setObjectName("inputEmergencyHelp")
         input_layout.addWidget(input_title, 0, 0)
         input_layout.addWidget(self.allow_input_checkbox, 0, 1)
-        input_layout.addWidget(peer_side_label, 0, 2)
-        input_layout.addWidget(self.peer_side_combo, 0, 3)
-        input_layout.addWidget(self.auto_edge_checkbox, 0, 4)
-        input_layout.addWidget(self.input_status, 0, 5)
-        input_layout.addWidget(self.toggle_input_button, 0, 6)
+        input_layout.addWidget(self.input_hotkey, 0, 2)
+        input_layout.addWidget(self.input_status, 0, 3)
+        input_layout.addWidget(self.toggle_input_button, 0, 4)
         input_layout.addWidget(self.input_permission_status, 1, 0, 1, 2)
-        input_layout.addWidget(self.input_emergency_help, 1, 2, 1, 5)
-        input_layout.setColumnStretch(5, 1)
+        input_layout.addWidget(self.input_emergency_help, 1, 2, 1, 3)
+        input_layout.setColumnStretch(3, 1)
         input_enabled = self._input_service is not None
         self.allow_input_checkbox.setEnabled(input_enabled)
-        self.peer_side_combo.setEnabled(input_enabled)
-        self.auto_edge_checkbox.setEnabled(input_enabled)
         self.toggle_input_button.setEnabled(input_enabled)
         if self._input_service is not None:
             self.allow_input_checkbox.setChecked(
                 self._input_service.allow_remote_input
             )
-            self.peer_side_combo.setCurrentText(
-                self._input_service.peer_side.value.title()
-            )
-            self.auto_edge_checkbox.setChecked(
-                self._input_service.auto_edge_enabled
-            )
+            self._input_service.configure_toggle(usage, self.switch_released.emit)
             try:
                 permission = self._input_service.permission_status()
                 self.input_permission_status.setText(permission.detail)
@@ -415,8 +400,6 @@ class MainWindow(QMainWindow):
                 self.input_permission_status.setText(str(error))
             self._show_input_state(InputStateChange(self._input_service.state))
         self.allow_input_checkbox.toggled.connect(self._set_input_permission)
-        self.peer_side_combo.currentTextChanged.connect(self._set_input_side)
-        self.auto_edge_checkbox.toggled.connect(self._set_auto_edge)
         layout.addWidget(input_panel)
 
         shell_panel = QFrame()
@@ -758,31 +741,12 @@ class MainWindow(QMainWindow):
             return
         self.preferences_changed.emit()
 
-    def _set_input_side(self, label: str) -> None:
-        if self._input_service is None:
+    def _switch_input(self, session_id: str | None) -> None:
+        service = self._input_service
+        if service is None or service.active_session_id != session_id:
             return
-        try:
-            self._input_service.set_peer_side(label.lower())
-        except Exception as error:
-            self.input_status.setText(str(error))
-            self.peer_side_combo.setCurrentText(
-                self._input_service.peer_side.value.title()
-            )
-            return
-        self.preferences_changed.emit()
-
-    def _set_auto_edge(self, enabled: bool) -> None:
-        if self._input_service is None:
-            return
-        try:
-            self._input_service.set_auto_edge_enabled(enabled)
-        except Exception as error:
-            self.input_status.setText(str(error))
-            self.auto_edge_checkbox.setChecked(
-                self._input_service.auto_edge_enabled
-            )
-            return
-        self.preferences_changed.emit()
+        if self._input_feature_available or session_id is not None:
+            self._toggle_input_control()
 
     def _toggle_input_control(self) -> None:
         if self._input_service is None:
@@ -806,12 +770,6 @@ class MainWindow(QMainWindow):
         active = change.state is not InputSessionState.IDLE
         self.toggle_input_button.setText(
             "Stop Input Share" if active else "Toggle Remote Control"
-        )
-        self.peer_side_combo.setEnabled(
-            self._input_service is not None and not active
-        )
-        self.auto_edge_checkbox.setEnabled(
-            self._input_service is not None and not active
         )
         self.toggle_input_button.setEnabled(self._input_feature_available)
 
@@ -967,10 +925,6 @@ class MainWindow(QMainWindow):
             if self._input_service is not None
             else "right"
         )
-        auto_edge_enabled = bool(
-            self._input_service is not None
-            and self._input_service.auto_edge_enabled
-        )
         allow_remote_shell = bool(
             self._shell_service is not None
             and self._shell_service.allow_remote_shell
@@ -983,7 +937,7 @@ class MainWindow(QMainWindow):
             self.port_combo.currentText().strip(),
             baud_rate,
             peer_side,
-            auto_edge_enabled,
+            False,  # Automatic edge switching is retired.
             allow_remote_shell,
             allow_input,
         )

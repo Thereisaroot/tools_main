@@ -58,6 +58,28 @@ def test_macos_injection_requires_capture_and_injection_permissions(
     assert backend.pressed_keys == frozenset()
 
 
+def test_f8_switch_does_not_translate_or_consume_other_keys(monkeypatch):
+    quartz = SimpleNamespace(
+        kCGEventTapDisabledByTimeout=-1, kCGEventTapDisabledByUserInput=-2,
+        kCGEventKeyDown=10, kCGEventKeyUp=11, kCGEventFlagsChanged=12,
+        kCGKeyboardEventKeycode=1, kCGEventSourceUserData=2, kCGKeyboardEventAutorepeat=3,
+        CGEventGetIntegerValueField=lambda e, field: e if field == 1 else 0,
+        CGEventGetFlags=lambda e: 0,
+        kCGEventFlagMaskShift=1, kCGEventFlagMaskControl=2, kCGEventFlagMaskAlternate=4,
+        kCGEventFlagMaskCommand=8, kCGEventFlagMaskAlphaShift=16,
+    )
+    monkeypatch.setitem(sys.modules, "Quartz", quartz)
+    backend = MacOSInputBackend()
+    backend.toggle_usage = 0x41
+    monkeypatch.setattr(backend, "_start_native_capture", lambda suppress: None)
+    events = []
+    backend.start_capture(events.append, lambda _: None)
+    assert backend._tap_callback(None, 10, 12, None) == 12
+    for action in (10, 10, 11):
+        assert backend._tap_callback(None, action, 100, None) is None
+    assert [e.usage for e in events] == [0x41]
+
+
 def test_macos_suppressed_capture_starts_at_current_monitor_center(monkeypatch):
     backend = MacOSInputBackend()
     monkeypatch.setattr(
