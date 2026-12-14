@@ -122,6 +122,10 @@ class InputUiService(Protocol):
 
     def configure_toggle(self, usage: int, callback) -> None: ...
 
+    def request_permissions(self) -> None: ...
+
+    def refresh_permissions(self) -> PermissionStatus: ...
+
     def request_control(self) -> str: ...
 
     def stop_control(self, *, reason: str = "manual") -> None: ...
@@ -373,6 +377,12 @@ class MainWindow(QMainWindow):
         self.input_status.setObjectName("inputStatus")
         self.input_permission_status = QLabel("Unavailable")
         self.input_permission_status.setObjectName("inputPermissionStatus")
+        self.permission_button = QPushButton("Check Permissions")
+        self.permission_button.setToolTip(
+            "Request macOS Accessibility and Input Monitoring for this app, then recheck."
+        )
+        self.permission_button.clicked.connect(self._request_permissions)
+        self.permission_button.hide()
         self.input_emergency_help = QLabel(
             "Ctrl+Alt+Shift+Backspace: emergency stop · Ctrl+Alt+Shift+Escape: exit"
         )
@@ -383,7 +393,10 @@ class MainWindow(QMainWindow):
         input_layout.addWidget(self.input_status, 0, 3)
         input_layout.addWidget(self.toggle_input_button, 0, 4)
         input_layout.addWidget(self.input_permission_status, 1, 0, 1, 2)
-        input_layout.addWidget(self.input_emergency_help, 1, 2, 1, 3)
+        input_layout.addWidget(self.input_emergency_help, 1, 2, 1, 2)
+        self.input_emergency_help.setWordWrap(True)
+        input_layout.addWidget(self.permission_button, 1, 4)
+        self.input_status.setWordWrap(True)
         input_layout.setColumnStretch(3, 1)
         input_enabled = self._input_service is not None
         self.allow_input_checkbox.setEnabled(input_enabled)
@@ -396,6 +409,11 @@ class MainWindow(QMainWindow):
             try:
                 permission = self._input_service.permission_status()
                 self.input_permission_status.setText(permission.detail)
+                if sys.platform == "darwin" and not (permission.capture_allowed and permission.inject_allowed):
+                    self.permission_button.show()
+                    self._permission_timer = QTimer(self)
+                    self._permission_timer.timeout.connect(self._recheck_permissions)
+                    self._permission_timer.start(2500)
             except Exception as error:
                 self.input_permission_status.setText(str(error))
             self._show_input_state(InputStateChange(self._input_service.state))
@@ -731,6 +749,27 @@ class MainWindow(QMainWindow):
             self.shell_status.setText("Armed" if allowed else "Disabled")
         self.preferences_changed.emit()
 
+    def _request_permissions(self) -> None:
+        try:
+            self._input_service.request_permissions()
+            self._recheck_permissions()
+        except Exception as error:
+            self.input_permission_status.setText(str(error))
+
+    def _recheck_permissions(self) -> None:
+        try:
+            status = self._input_service.refresh_permissions()
+        except Exception as error:
+            self.input_permission_status.setText(str(error))
+            self._permission_timer.stop()
+            return
+        self.input_permission_status.setText(status.detail)
+        if status.capture_allowed and status.inject_allowed:
+            self._permission_timer.stop()
+            self.permission_button.hide()
+            if self._input_service.state is InputSessionState.IDLE:
+                self.input_status.setText("Idle")
+
     def _set_input_permission(self, allowed: bool) -> None:
         if self._input_service is None:
             return
@@ -762,15 +801,29 @@ class MainWindow(QMainWindow):
     def _show_input_state(self, change: InputStateChange) -> None:
         labels = {
             InputSessionState.IDLE: "Idle",
-            InputSessionState.REQUESTING: "Requesting remote control",
+            InputSessionState.REQUESTING: "Waiting for peer (input local)",
             InputSessionState.CONTROLLING: "Controlling remote",
             InputSessionState.BEING_CONTROLLED: "Being controlled",
         }
-        self.input_status.setText(labels[change.state])
-        active = change.state is not InputSessionState.IDLE
-        self.toggle_input_button.setText(
-            "Stop Input Share" if active else "Toggle Remote Control"
-        )
+        failures = {
+            "permission": "Check Allow Remote Input on peer",
+            "os_permission": "Peer needs OS permissions",
+            "request_timeout": "No reply from peer",
+            "busy": "Peer busy",
+            "unavailable": "Peer input unavailable",
+            "capture_failed": "Input capture failed",
+            "enter_failed": "Could not start sharing",
+            "inject_failed": "Remote input failed",
+            "send_failed": "Input send failed",
+        }
+        label = labels[change.state]
+        if change.state is InputSessionState.IDLE:
+            label = failures.get(change.reason, label)
+        self.input_status.setText(label)
+        self.toggle_input_button.setText({
+            InputSessionState.IDLE: "Toggle Remote Control",
+            InputSessionState.REQUESTING: "Cancel Request",
+        }.get(change.state, "Stop Input Share"))
         self.toggle_input_button.setEnabled(self._input_feature_available)
 
     def _show_input_emergency(self, action: str) -> None:

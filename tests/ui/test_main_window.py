@@ -797,7 +797,7 @@ def test_input_share_controls_state_and_leave_chat_file_actions_enabled(qtbot, t
     assert input_service.allowed is True
     assert not input_service.auto_edge_enabled
     assert input_service.requests == 1
-    assert window.input_status.text() == "Requesting remote control"
+    assert window.input_status.text() == "Waiting for peer (input local)"
 
     input_service.emit(
         InputStateChange(InputSessionState.CONTROLLING, "1" * 32)
@@ -863,6 +863,21 @@ def test_global_switch_key_uses_manual_toggle_and_ignores_stale_release(qtbot):
     service.toggle(service.active_session_id)
     qtbot.waitUntil(lambda: service.stops == ["manual"])
     assert service.requests == 1
+
+
+def test_input_failure_keeps_reason_visible_and_offers_retry(qtbot):
+    service = FakeInputService()
+    window = MainWindow(ChatService(FakeBus()), None, None, service)
+    qtbot.addWidget(window)
+    for reason, hint in (("permission", "Allow Remote Input"),
+                         ("os_permission", "OS permissions"),
+                         ("request_timeout", "No reply"),
+                         ("capture_failed", "capture failed")):
+        service.emit(InputStateChange(InputSessionState.IDLE, reason=reason))
+        assert hint in window.input_status.text()
+        assert window.toggle_input_button.text() == "Toggle Remote Control"
+    service.emit(InputStateChange(InputSessionState.CONTROLLING, "1" * 32))
+    assert window.input_status.text() == "Controlling remote"
 
 
 def test_being_controlled_state_is_visible_and_listener_is_removed_on_close(qtbot):

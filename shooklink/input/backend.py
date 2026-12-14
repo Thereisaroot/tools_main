@@ -48,6 +48,9 @@ class BaseInputBackend:
         with self._backend_lock:
             return self._capture_running
 
+    def request_permissions(self) -> None:
+        """Platforms with OS permission dialogs may prompt on a user click."""
+
     @property
     def pressed_keys(self) -> frozenset[int]:
         with self._backend_lock:

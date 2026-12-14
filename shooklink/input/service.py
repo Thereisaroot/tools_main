@@ -157,6 +157,7 @@ class InputService:
         self._last_motion_sequence = 0
         self._last_received_motion_sequence = 0
         self._edge_timer: threading.Timer | None = None
+        self._request_timer: threading.Timer | None = None
         self._motion_timer: threading.Timer | None = None
         self._state_listeners: list[Callable[[InputStateChange], None]] = []
         self._emergency_listeners: list[Callable[[str], None]] = []
@@ -190,6 +191,15 @@ class InputService:
 
     def permission_status(self) -> PermissionStatus:
         return self._backend.permission_status()
+
+    def request_permissions(self) -> None:
+        self._backend.request_permissions()
+
+    def refresh_permissions(self) -> PermissionStatus:
+        status = self.permission_status()
+        if status.capture_allowed and status.inject_allowed:
+            self._refresh_idle_capture()
+        return status
 
     def add_state_listener(self, listener: Callable[[InputStateChange], None]) -> None:
         with self._lock:
@@ -353,6 +363,10 @@ class InputService:
                 and self._session_id == session_id
             )
             if active:
+                timer = threading.Timer(5.0, lambda: self._expire_request(timer, session_id))
+                timer.daemon = True
+                self._request_timer = timer
+                timer.start()
                 self._notify_state(
                     InputStateChange(InputSessionState.REQUESTING, session_id)
                 )
@@ -367,6 +381,23 @@ class InputService:
             self._refresh_idle_capture_if_idle()
             raise InputUnavailable("input request was cancelled")
         return session_id
+
+    def _expire_request(self, timer: threading.Timer, session_id: str) -> None:
+        with self._lock:
+            if (self._request_timer is not timer or self._session_id != session_id
+                    or self._state is not InputSessionState.REQUESTING):
+                return
+            self._clear_session_locked()
+        self._safe_send(Message(MessageType.INPUT_STOP, {
+            "session_id": session_id, "reason": "request_timeout",
+        }), Priority.INTERACTIVE)
+        self._notify_state(InputStateChange(InputSessionState.IDLE, reason="request_timeout"))
+        self._refresh_idle_capture()
+
+    def _cancel_request_timer_locked(self) -> None:
+        if self._request_timer is not None:
+            self._request_timer.cancel()
+            self._request_timer = None
 
     def stop_control(self, *, reason: str = "manual") -> None:
         if not isinstance(reason, str) or not reason:
@@ -515,6 +546,7 @@ class InputService:
                 inject_allowed,
             )
             if reason is None:
+                self._cancel_request_timer_locked()
                 self._state = InputSessionState.BEING_CONTROLLED
                 self._session_id = session_id
                 self._session_peer_side = side
@@ -608,6 +640,7 @@ class InputService:
                 or self._session_id != session_id
             ):
                 raise InputProtocolError("stale input accept")
+            self._cancel_request_timer_locked()
             pointer = LogicalPointer(
                 topology,
                 return_side=(
@@ -641,9 +674,11 @@ class InputService:
                 suppress=True,
             )
         except BaseException:
+            logging.getLogger(__name__).exception("Cannot start local input capture")
             with self._lock:
                 if self._session_id == session_id:
                     self._clear_session_locked()
+                    self._notify_state(InputStateChange(InputSessionState.IDLE, reason="capture_failed"))
             self._safe_send(
                 Message(
                     MessageType.INPUT_STOP,
@@ -693,6 +728,7 @@ class InputService:
             finally:
                 self._restore_local_cursor(failed_return_position)
             if send_error is not None:
+                self._notify_state(InputStateChange(InputSessionState.IDLE, reason="enter_failed"))
                 self._refresh_idle_capture()
                 raise send_error
             self._refresh_idle_capture()
@@ -1211,6 +1247,7 @@ class InputService:
                 self._clear_session_locked()
 
     def _clear_session_locked(self) -> None:
+        self._cancel_request_timer_locked()
         self._cancel_motion_timer_locked()
         self._state = InputSessionState.IDLE
         self._session_id = None
@@ -1298,8 +1335,10 @@ class InputService:
     ) -> str | None:
         if self._closed or not self._connected:
             return "disconnected"
-        if not self._allow_remote_input or not inject_allowed:
+        if not self._allow_remote_input:
             return "permission"
+        if not inject_allowed:
+            return "os_permission"
         if self._state is InputSessionState.IDLE:
             return None
         if self._state is InputSessionState.REQUESTING:
@@ -1328,6 +1367,7 @@ class InputService:
             pass
 
     def _send_busy(self, session_id: str, reason: str) -> None:
+        logging.getLogger(__name__).info("Remote input request declined: %s", reason)
         self._send(
             Message(
                 MessageType.INPUT_BUSY,

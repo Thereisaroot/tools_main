@@ -195,6 +195,15 @@ class MacOSInputBackend(BaseInputBackend):
         detail = " / ".join(missing) + " required" if missing else "ready"
         return PermissionStatus(not missing, not missing, detail)
 
+    def request_permissions(self) -> None:
+        import ApplicationServices as ax
+        import Quartz
+
+        if not ax.AXIsProcessTrusted():
+            ax.AXIsProcessTrustedWithOptions({ax.kAXTrustedCheckOptionPrompt: True})
+        if not Quartz.CGPreflightListenEventAccess():
+            Quartz.CGRequestListenEventAccess()
+
     def monitors(self) -> tuple[Monitor, ...]:
         if sys.platform != "darwin":
             return ()

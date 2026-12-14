@@ -684,6 +684,41 @@ def test_allowed_incoming_request_accepts_and_injects_normalized_key():
     assert backend.native_injected[-1] == key
 
 
+def test_no_os_access_is_different_from_a_disabled_checkbox():
+    bus, backend = FakeBus(), FakeBackend()
+    backend.inject_allowed = False
+    service = InputService(bus, backend, local_peer_id="peer-a", peer_id="peer-b")
+    service.set_allow_remote_input(True)
+    assert service.handle_message(input_request())
+    assert bus.sent[-1][0].metadata["reason"] == "os_permission"
+    assert service.state is InputSessionState.IDLE
+    assert not backend.capture_running
+
+
+def test_lost_input_response_times_out_only_its_own_request(monkeypatch):
+    timers = install_manual_timers(monkeypatch)
+    bus, backend = FakeBus(), FakeBackend()
+    service = InputService(bus, backend, local_peer_id="peer-a", peer_id="peer-b")
+    changes = []
+    service.add_state_listener(changes.append)
+    first = service.request_control()
+    timer = timers[-1]
+    assert timer.delay == 5
+    timer.fire()
+    assert changes[-1].reason == "request_timeout"
+    assert service.state is InputSessionState.IDLE and not backend.capture_running
+    assert bus.sent[-1][0].message_type is MessageType.INPUT_STOP
+    second = service.request_control()
+    assert not service.handle_message(input_accept(first))
+    timer.fire()
+    assert service.active_session_id == second
+    pending = timers[-1]
+    assert service.handle_message(input_accept(second))
+    pending.fire()
+    assert service.state is InputSessionState.CONTROLLING
+    service.disconnect()
+
+
 def test_denied_incoming_request_does_not_require_monitor_enumeration():
     bus = FakeBus()
     backend = FakeBackend(monitors=())

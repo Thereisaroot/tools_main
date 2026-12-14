@@ -58,6 +58,19 @@ def test_macos_injection_requires_capture_and_injection_permissions(
     assert backend.pressed_keys == frozenset()
 
 
+def test_mac_permission_button_requests_only_missing_access(monkeypatch):
+    prompts = []
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setitem(sys.modules, "ApplicationServices", SimpleNamespace(
+        AXIsProcessTrusted=lambda: False, kAXTrustedCheckOptionPrompt="prompt",
+        AXIsProcessTrustedWithOptions=prompts.append))
+    monkeypatch.setitem(sys.modules, "Quartz", SimpleNamespace(
+        CGPreflightListenEventAccess=lambda: True,
+        CGRequestListenEventAccess=lambda: prompts.append("listen")))
+    MacOSInputBackend().request_permissions()
+    assert prompts == [{"prompt": True}]
+
+
 def test_mac_permission_names_the_missing_grant(monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setitem(sys.modules, "ApplicationServices", SimpleNamespace(AXIsProcessTrusted=lambda: True))

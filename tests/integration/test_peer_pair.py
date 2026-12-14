@@ -371,6 +371,8 @@ def test_fragmented_peer_pair_runs_all_services_and_reconnects_cleanly(tmp_path)
         active_input = left.input.request_control()
         assert wait_for(
             lambda: left.input.active_session_id == active_input
+            and left.input.state is InputSessionState.CONTROLLING
+            and left_input.capture_running
             and right.input.state is InputSessionState.BEING_CONTROLLED
         )
         left_input.capture(KeyEvent(KeyAction.DOWN, usage=4, text="a"))
