@@ -32,6 +32,7 @@ def build(app, publisher, release, archive):
     binary = app / "Contents/MacOS/ShookLink"
     resources.mkdir(parents=True)
     binary.parent.mkdir()
+    shutil.copyfile(HERE / "ShookLink.icns", resources / "ShookLink.icns")
     shutil.copyfile(HERE / "bootstrap.py", resources / "bootstrap.py")
     shutil.copyfile(ROOT / "shooklink/live_update/release.py", resources / "release.py")
     shutil.copyfile(archive, resources / archive.name)
@@ -40,6 +41,7 @@ def build(app, publisher, release, archive):
     info = dict(
         CFBundleExecutable="ShookLink", CFBundleName="ShookLink", CFBundlePackageType="APPL",
         CFBundleIdentifier=BUNDLE_ID, CFBundleVersion="1", CFBundleShortVersionString="1.0",
+        CFBundleIconFile="ShookLink.icns",
         NSHighResolutionCapable=True,
         NSInputMonitoringUsageDescription="Detect the local switch shortcut and share input with the trusted serial peer.",
         NSAccessibilityUsageDescription="Apply keyboard and pointer events from the trusted serial peer.",
