@@ -15,6 +15,7 @@ import termios
 import threading
 import time
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -70,8 +71,8 @@ class UnixPtyProcess:
                 sys.executable,
                 [
                     sys.executable,
-                    "-m",
-                    "shooklink.shell.pty_child",
+                    "-I",
+                    str(Path(__file__).resolve().with_name("pty_child.py")),
                     *self.command,
                 ],
                 environment,

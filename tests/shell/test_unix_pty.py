@@ -11,7 +11,11 @@ from shooklink.shell.unix_pty import UnixPtyProcess
 
 
 @pytest.mark.filterwarnings("error:This process.*fork")
-def test_real_unix_pty_runs_interactive_shell_and_reports_exit(monkeypatch):
+def test_real_unix_pty_runs_interactive_shell_and_reports_exit(monkeypatch, tmp_path):
+    # A Finder-launched application is not started in the source checkout.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.setenv("PYTHONNOUSERSITE", "1")
     def reject_fork():
         raise AssertionError("Unix PTY must not fork the multi-threaded GUI process")
 
