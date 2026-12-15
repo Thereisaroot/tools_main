@@ -131,6 +131,7 @@ _MAC_TO_USAGE = {
     126: 0x52,
 }
 _USAGE_TO_MAC = {usage: keycode for keycode, usage in _MAC_TO_USAGE.items()}
+MAC_KEY_USAGES = frozenset(_USAGE_TO_MAC)
 _MAC_MODIFIER_KEYCODES = frozenset({54, 55, 56, 58, 59, 60, 61, 62})
 _MAC_MODIFIER_DEVICE_MASKS = {
     59: 0x00000001,

@@ -127,6 +127,8 @@ def test_all_required_message_types_are_stable_and_unique():
         "INPUT_POINTER_STATE": 49,
         "INPUT_STOP": 50,
         "INPUT_RELEASE_ALL": 51,
+        "INPUT_KEYS": 52,
+        "INPUT_KEYS_ACK": 53,
         "UPDATE_PROBE": 60,
         "UPDATE_APPLY": 61,
         "UPDATE_REPORT": 62,

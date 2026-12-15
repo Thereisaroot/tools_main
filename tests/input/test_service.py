@@ -160,11 +160,12 @@ def test_shortcuts_and_function_keys_across_platforms(local, peer, monkeypatch):
         (0xE7, 0xE4, Modifiers.META, Modifiers.CONTROL),
         (0xE2, 0xE2, Modifiers.ALT, Modifiers.ALT),
     ):
-        assert send(usage, mod, KeyAction.DOWN).usage == (target if local != peer else usage)
+        swap = local == "win32" and peer == "darwin"
+        assert send(usage, mod, KeyAction.DOWN).usage == (target if swap else usage)
         for action in KeyAction:
             event = send(0x06, mod | Modifiers.SHIFT, action)
-            assert event.modifiers == (mapped if local != peer else mod) | Modifiers.SHIFT
-        assert send(usage, Modifiers.NONE, KeyAction.UP).usage == (target if local != peer else usage)
+            assert event.modifiers == (mapped if swap else mod) | Modifiers.SHIFT
+        assert send(usage, Modifiers.NONE, KeyAction.UP).usage == (target if swap else usage)
     send(0xE0, Modifiers.CONTROL, KeyAction.DOWN)
     service.disconnect()
     assert not backend.pressed_keys
@@ -232,6 +233,147 @@ def test_other_space_shortcuts_and_normal_caps_on_windows_are_preserved(monkeypa
         assert send(usage, KeyAction.UP)
     assert [e.usage for e in backend.native_injected] == [0x39, 0x39, 0x2C, 0x2C]
     assert not backend.pressed_keys
+
+
+def test_windows_unmapped_keys_do_not_end_mac_session(monkeypatch):
+    service, backend, send = language_receiver(monkeypatch, "darwin")
+    for usage in (0x91, 0x65, 0xffff):
+        assert send(usage)
+        assert send(usage, KeyAction.UP)
+    assert backend.native_injected == []
+    assert send(0x04)
+    assert backend.pressed_keys == {0x04}
+    assert service.state is InputSessionState.BEING_CONTROLLED
+
+
+def reliable_pair(monkeypatch):
+    import sys
+
+    timers = install_manual_timers(monkeypatch)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    tx, rx = FakeBus(), FakeBus()
+    tx.reliable_input_keys = rx.reliable_input_keys = True
+    sender = InputService(tx, FakeBackend(), local_peer_id="peer-b", peer_id="pending",
+                          connected=False, session_factory=lambda: REMOTE_SESSION)
+    receiver = InputService(rx, FakeBackend(), local_peer_id="peer-a", peer_id="pending",
+                            connected=False)
+    for service, peer in ((sender, "peer-a"), (receiver, "peer-b")):
+        service.set_peer_id(peer, platform="win32")
+        service.connection_changed(True)
+        service.set_allow_remote_input(True)
+    sender.request_control()
+    assert receiver.handle_message(tx.sent[-1][0])
+    assert sender.handle_message(rx.sent[-1][0])
+    assert receiver.handle_message(tx.sent[-1][0])
+    receiver._backend.native_injected.clear()
+    tx.sent.clear()
+    rx.sent.clear()
+    return sender, receiver, tx, rx, timers
+
+
+def test_fast_keys_recover_missing_and_duplicate_frames_in_order(monkeypatch):
+    sender, receiver, tx, rx, timers = reliable_pair(monkeypatch)
+    expected = []
+    for index in range(500):
+        usage = 4 + index % 26
+        for action in KeyAction:
+            sender._backend.capture(KeyEvent(action, usage))
+            frame, secure, priority = tx.sent[-1]
+            assert frame.message_type is MessageType.INPUT_KEYS
+            assert secure and priority is Priority.INTERACTIVE
+            expected.append((usage, action))
+            if len(expected) % 4 == 1:
+                continue
+            assert receiver.handle_message(frame)
+            assert receiver.handle_message(frame)
+            if len(expected) % 7:
+                assert sender.handle_message(rx.sent[-1][0])
+    assert [(e.usage, e.action) for e in receiver._backend.native_injected] == expected
+    assert not receiver._backend.pressed_keys
+    count = len(tx.sent)
+    timers[-1].fire()
+    assert len(tx.sent) == count
+
+
+def test_lost_hangul_ack_and_last_keyup_retry_do_not_retoggle(monkeypatch):
+    sender, receiver, tx, rx, timers = reliable_pair(monkeypatch)
+    for action in KeyAction:
+        sender._backend.capture(KeyEvent(action, 0x90, virtual_key=0x15))
+        assert receiver.handle_message(tx.sent[-1][0])
+    sender._backend.capture(KeyEvent(KeyAction.DOWN, 4))
+    assert receiver.handle_message(tx.sent[-1][0])
+    sender._backend.capture(KeyEvent(KeyAction.UP, 4))
+    assert receiver._backend.pressed_keys == {4}
+    before = len(tx.sent)
+    timers[-1].fire()
+    assert len(tx.sent) == before + 1
+    assert receiver.handle_message(tx.sent[-1][0])
+    assert sender.handle_message(rx.sent[-1][0])
+    assert [e.usage for e in receiver._backend.native_injected] == [0xE0, 44, 44, 0xE0, 4, 4]
+    assert not receiver._backend.pressed_keys
+    assert receiver.state is InputSessionState.BEING_CONTROLLED
+
+
+def test_keyboard_window_drains_backlog_after_ack_loss(monkeypatch):
+    sender, receiver, tx, rx, timers = reliable_pair(monkeypatch)
+    for _ in range(50):
+        for action in KeyAction:
+            sender._backend.capture(KeyEvent(action, 0x04))
+    for _ in range(4):
+        assert receiver.handle_message(tx.sent[-1][0])
+        assert sender.handle_message(rx.sent[-1][0])
+    assert len(receiver._backend.native_injected) == 100
+    assert not receiver._backend.pressed_keys
+    assert not sender._key_pending
+
+
+def test_keyboard_rejects_invalid_batches_and_acks(monkeypatch):
+    sender, receiver, tx, rx, timers = reliable_pair(monkeypatch)
+    sender._backend.capture(KeyEvent(KeyAction.DOWN, 4))
+    frame = tx.sent[-1][0]
+    for body in (b"", b"X", frame.body + b"\0\4\xff\0", frame.body * 33):
+        assert not receiver.handle_message(Message(frame.message_type, frame.metadata, body))
+    assert not receiver._backend.native_injected
+    for end in (True, 2, -1):
+        assert not sender.handle_message(Message(MessageType.INPUT_KEYS_ACK,
+            {"session_id": REMOTE_SESSION, "end": end}))
+    assert sender._key_pending
+    assert receiver.handle_message(frame)
+    sender.stop_control()
+    receiver.stop_control()
+
+
+def test_legacy_mac_never_receives_unsupported_hangul_usage(monkeypatch):
+    import sys
+
+    sender, receiver, tx, rx, timers = reliable_pair(monkeypatch)
+    monkeypatch.setattr(sys, "platform", "win32")
+    tx.reliable_input_keys = False
+    sender._backend.capture(KeyEvent(KeyAction.DOWN, 0x90, virtual_key=0x15))
+    frame = tx.sent[-1][0]
+    assert frame.message_type is MessageType.INPUT_KEY
+    assert frame.metadata["usage"] == 0
+    assert frame.metadata["virtual_key"] == 0x15
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert receiver.handle_message(frame)
+    assert receiver.state is InputSessionState.BEING_CONTROLLED
+    assert [e.usage for e in receiver._backend.native_injected] == [0xE0, 44, 44, 0xE0]
+
+
+def test_reliable_keys_stop_clears_retry_and_rejects_late_keys(monkeypatch):
+    sender, receiver, tx, rx, timers = reliable_pair(monkeypatch)
+    sender._backend.capture(KeyEvent(KeyAction.DOWN, 0xE3, modifiers=Modifiers.META))
+    frame = tx.sent[-1][0]
+    assert receiver.handle_message(frame)
+    assert receiver._backend.pressed_keys == {0xE3}
+    timer = timers[-1]
+    sender.stop_control()
+    assert receiver.handle_message(tx.sent[-1][0])
+    assert not receiver._backend.pressed_keys
+    assert not receiver.handle_message(frame)
+    count = len(tx.sent)
+    timer.fire()
+    assert len(tx.sent) == count
 
 
 def test_input_peer_id_cannot_change_while_connected_or_active():

@@ -170,11 +170,14 @@ application to control the peer. Use the same key again to return, or use
 - Windows: `Scroll Lock`
 - macOS: `Control+Option+F8` (also hold `Fn` if the top row controls media)
 
-Across macOS and Windows, Command maps to Ctrl, Control to the Windows key,
-and Option to Alt, in both directions. For example, Windows Ctrl+C copies
-on a Mac, while Win+C sends Control+C for terminal interrupt. Shift and F1
+From Windows to Mac, Win maps to Command, Ctrl to Control, and Alt to Option.
+Use Win+C to copy and Ctrl+C for a terminal interrupt. From Mac to Windows,
+Command maps to Ctrl, Control to Win, and Option to Alt. Shift and F1
 through F12 stay physical, including bare F8. Use Fn as needed to generate
 function keys instead of media keys. Same-platform sessions do not remap.
+
+Updated Mac/Windows peers acknowledge physical keystrokes in order and retry
+missing events within the current session. Older peers use individual key frames.
 
 During Mac/Windows input sharing, press `Shift+Space` to switch the receiver's
 input language. On a Mac this uses the Control+Space input-source shortcut;

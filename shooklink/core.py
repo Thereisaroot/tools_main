@@ -58,7 +58,7 @@ PROTOCOL_VERSION = 1
 AEAD_TAG_SIZE = 16
 HANDSHAKE_RETRY_SECONDS = 0.5
 LOCAL_FEATURES = frozenset(
-    {"chat", CHAT_ACK_FEATURE, "files", "shell", SHELL_COMPRESSION_FEATURE, SHELL_KEYS_FEATURE, "input", UPDATE_FEATURE}
+    {"chat", CHAT_ACK_FEATURE, "files", "shell", SHELL_COMPRESSION_FEATURE, SHELL_KEYS_FEATURE, "input", "input_keys_v1", UPDATE_FEATURE}
 )
 MAX_FEATURES = 32
 MAX_PEER_ID_BYTES = 256
@@ -163,6 +163,8 @@ _FEATURE_BY_TYPE = {
     MessageType.INPUT_ENTER: "input",
     MessageType.INPUT_LEAVE: "input",
     MessageType.INPUT_KEY: "input",
+    MessageType.INPUT_KEYS: "input",
+    MessageType.INPUT_KEYS_ACK: "input",
     MessageType.INPUT_BUTTON: "input",
     MessageType.INPUT_MOVE: "input",
     MessageType.INPUT_WHEEL: "input",
@@ -205,6 +207,8 @@ _ALLOWED_PRIORITIES = {
     MessageType.INPUT_ENTER: frozenset({Priority.INTERACTIVE}),
     MessageType.INPUT_LEAVE: frozenset({Priority.INTERACTIVE}),
     MessageType.INPUT_KEY: frozenset({Priority.INTERACTIVE}),
+    MessageType.INPUT_KEYS: frozenset({Priority.INTERACTIVE}),
+    MessageType.INPUT_KEYS_ACK: frozenset({Priority.INTERACTIVE}),
     MessageType.INPUT_BUTTON: frozenset({Priority.INTERACTIVE}),
     MessageType.INPUT_MOVE: frozenset({Priority.INTERACTIVE}),
     MessageType.INPUT_WHEEL: frozenset({Priority.INTERACTIVE}),
@@ -285,6 +289,13 @@ class ShookLinkCore:
     def trusted(self) -> bool:
         with self._lock:
             return self._trusted_locked()
+
+    @property
+    def reliable_input_keys(self) -> bool:
+        with self._lock:
+            return bool(self._connection and self._trusted_locked()
+                        and "input_keys_v1" in self._connection.remote_features
+                        and "input_keys_v1" in self._local_features())
 
     @property
     def reliable_shell_input(self) -> bool:
@@ -1195,7 +1206,7 @@ class ShookLinkCore:
             logger.exception("input capture could not refresh after trust")
 
     def _local_features(self) -> frozenset[str]:
-        features = LOCAL_FEATURES if self.input is not None else LOCAL_FEATURES - {"input"}
+        features = LOCAL_FEATURES if self.input is not None else LOCAL_FEATURES - {"input", "input_keys_v1"}
         if self._update_publisher is not None:
             features = features | {OFFER_PREFIX + self._update_publisher}
         return features

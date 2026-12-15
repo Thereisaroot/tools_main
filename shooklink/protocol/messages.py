@@ -59,6 +59,8 @@ class MessageType(IntEnum):
     INPUT_POINTER_STATE = 49
     INPUT_STOP = 50
     INPUT_RELEASE_ALL = 51
+    INPUT_KEYS = 52
+    INPUT_KEYS_ACK = 53
 
     UPDATE_PROBE = 60
     UPDATE_APPLY = 61

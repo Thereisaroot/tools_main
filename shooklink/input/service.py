@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import struct
 import sys
 import threading
 import time
@@ -31,6 +32,7 @@ from shooklink.input.events import (
     WheelEvent,
 )
 from shooklink.input.pointer import LogicalPointer, TransitionKind
+from shooklink.input.macos_backend import MAC_KEY_USAGES
 from shooklink.input.topology import Monitor, Rect, Side, Topology
 from shooklink.protocol.messages import Message, MessageType
 from shooklink.transport.multiplexer import Priority
@@ -41,6 +43,9 @@ MAX_MONITORS = 32
 MAX_COORDINATE = 10_000_000
 MAX_PEER_ID_BYTES = 256
 MAX_MOTION_SEQUENCE = (1 << 32) - 1
+_KEY_RECORD = struct.Struct(">HBB")  # HID usage, modifiers, up/repeat flags
+_KEY_WINDOW = 32
+_KEY_RETRY_SECONDS = 0.16
 _MODIFIER_MASK = int(
     Modifiers.SHIFT
     | Modifiers.CONTROL
@@ -58,6 +63,8 @@ _INPUT_TYPES = frozenset(
         MessageType.INPUT_ENTER,
         MessageType.INPUT_LEAVE,
         MessageType.INPUT_KEY,
+        MessageType.INPUT_KEYS,
+        MessageType.INPUT_KEYS_ACK,
         MessageType.INPUT_BUTTON,
         MessageType.INPUT_MOVE,
         MessageType.INPUT_WHEEL,
@@ -134,7 +141,10 @@ class InputService:
         self._backend = backend
         self.local_peer_id = local_peer_id
         self.peer_id = peer_id
-        self._swap_shortcuts = False
+        self._cross_platform = False
+        self._key_pending = bytearray()
+        self._key_base = self._key_received = self._key_retries = 0
+        self._key_timer: threading.Timer | None = None
         self._language_space_down = False
         self._peer_side = peer_side
         self._auto_edge_enabled = auto_edge_enabled
@@ -278,7 +288,7 @@ class InputService:
                     "peer identity can change only while disconnected and idle"
                 )
             self.peer_id = peer_id
-            self._swap_shortcuts = {sys.platform, platform} == {"darwin", "win32"}
+            self._cross_platform = {sys.platform, platform} == {"darwin", "win32"}
 
     def set_auto_edge_enabled(self, enabled: bool) -> None:
         if not isinstance(enabled, bool):
@@ -481,8 +491,11 @@ class InputService:
             body = self._bus.decrypt_secure(message)
         except Exception:
             return False
-        if body != b"":
+        if body != b"" and message.message_type is not MessageType.INPUT_KEYS:
             return False
+        if message.message_type in (MessageType.INPUT_KEYS, MessageType.INPUT_KEYS_ACK):
+            if not self._reliable_keys():
+                return False
         authenticated = Message(message.message_type, message.metadata, body)
         handlers = {
             MessageType.INPUT_REQUEST: self._handle_request,
@@ -491,6 +504,8 @@ class InputService:
             MessageType.INPUT_ENTER: self._handle_enter,
             MessageType.INPUT_LEAVE: self._handle_leave,
             MessageType.INPUT_KEY: self._handle_key,
+            MessageType.INPUT_KEYS: self._handle_keys,
+            MessageType.INPUT_KEYS_ACK: self._handle_keys_ack,
             MessageType.INPUT_BUTTON: self._handle_button,
             MessageType.INPUT_MOVE: self._handle_move,
             MessageType.INPUT_WHEEL: self._handle_wheel,
@@ -806,7 +821,10 @@ class InputService:
             )
         except (TypeError, ValueError) as error:
             raise InputProtocolError("input key payload is invalid") from error
-        if self._swap_shortcuts:
+        self._deliver_key(event, session_id)
+
+    def _deliver_key(self, event: KeyEvent, session_id: str) -> None:
+        if self._cross_platform:
             # Older Windows peers sent VK_HANGUL as an unknown key or right Alt.
             if sys.platform == "darwin" and event.virtual_key == VK_HANGUL:
                 event = replace(event, usage=HID_LANG1)
@@ -814,12 +832,101 @@ class InputService:
             if not event.usage:
                 return
             mods = event.modifiers
-            pair = Modifiers.CONTROL | Modifiers.META
-            if mods & pair in (Modifiers.CONTROL, Modifiers.META):
-                mods ^= pair
-            usage = {0xE0: 0xE3, 0xE3: 0xE0, 0xE4: 0xE7, 0xE7: 0xE4}.get(event.usage, event.usage)
+            usage = event.usage
+            if sys.platform == "darwin":
+                # Win and Command already share HID usages. Unsupported PC keys
+                # (e.g. Menu) must not turn a single keystroke into a disconnect.
+                if usage != HID_LANG1 and usage not in MAC_KEY_USAGES:
+                    return
+            else:
+                pair = Modifiers.CONTROL | Modifiers.META
+                if mods & pair in (Modifiers.CONTROL, Modifiers.META):
+                    mods ^= pair
+                usage = {0xE0: 0xE3, 0xE3: 0xE0, 0xE4: 0xE7, 0xE7: 0xE4}.get(usage, usage)
             event = replace(event, usage=usage, modifiers=mods, scan_code=0, virtual_key=0)
         self._inject(event, session_id)
+
+    def _reliable_keys(self) -> bool:
+        return self._cross_platform and getattr(self._bus, "reliable_input_keys", False)
+
+    def _queue_key_locked(self, session_id: str, event: KeyEvent) -> None:
+        # Keep native text and scan codes off the wire: cross-platform injection
+        # uses physical keys. Repeat the unacknowledged prefix on the next key.
+        if len(self._key_pending) >= 256 * _KEY_RECORD.size:
+            raise InputUnavailable("remote keyboard is not responding")
+        flags = int(event.action is KeyAction.UP) | (int(event.repeat) << 1)
+        self._key_pending.extend(_KEY_RECORD.pack(event.usage, int(event.modifiers), flags))
+        if len(self._key_pending) <= _KEY_WINDOW * _KEY_RECORD.size:
+            self._send_keys_locked(session_id)
+
+    def _send_keys_locked(self, session_id: str) -> None:
+        body = bytes(self._key_pending[:_KEY_WINDOW * _KEY_RECORD.size])
+        self._send(Message(MessageType.INPUT_KEYS, {
+            "session_id": session_id, "offset": self._key_base,
+        }, body), Priority.INTERACTIVE)
+        if self._key_timer is None and self._key_pending:
+            timer = threading.Timer(_KEY_RETRY_SECONDS, lambda: self._retry_keys(session_id, timer))
+            timer.daemon = True
+            self._key_timer = timer
+            timer.start()
+
+    def _retry_keys(self, session_id: str, timer: threading.Timer) -> None:
+        with self._lock:
+            if self._session_id != session_id or self._key_timer is not timer:
+                return
+            self._key_timer = None
+            if not self._key_pending:
+                return
+            if self._key_retries < 12:
+                self._key_retries += 1
+                try:
+                    self._send_keys_locked(session_id)
+                    return
+                except Exception:
+                    pass
+        self._finish_session(reason="keyboard_timeout", send_remote=True, expected_session=session_id)
+
+    def _handle_keys_ack(self, message: Message) -> None:
+        _require_fields(message.metadata, {"session_id", "end"})
+        session_id = _metadata_session_id(message.metadata)
+        end = message.metadata["end"]
+        with self._lock:
+            count = len(self._key_pending) // _KEY_RECORD.size
+            if (self._state is not InputSessionState.CONTROLLING or self._session_id != session_id
+                    or type(end) is not int or not 0 <= end <= self._key_base + min(count, _KEY_WINDOW)):
+                raise InputProtocolError("invalid keyboard acknowledgement")
+            if end <= self._key_base:
+                return
+            del self._key_pending[:(end - self._key_base) * _KEY_RECORD.size]
+            self._key_base = end
+            self._key_retries = 0
+            if count > _KEY_WINDOW:
+                self._send_keys_locked(session_id)
+
+    def _handle_keys(self, message: Message) -> None:
+        _require_fields(message.metadata, {"session_id", "offset"})
+        session_id = _metadata_session_id(message.metadata)
+        offset = message.metadata["offset"]
+        if (type(offset) is not int or offset < 0 or not message.body
+                or len(message.body) % _KEY_RECORD.size
+                or len(message.body) > _KEY_WINDOW * _KEY_RECORD.size):
+            raise InputProtocolError("invalid keyboard window")
+        records = list(_KEY_RECORD.iter_unpack(message.body))
+        if any(mods & ~_MODIFIER_MASK or flags > 2 for _, mods, flags in records):
+            raise InputProtocolError("invalid keyboard flags")
+        with self._lock:
+            self._require_being_controlled(session_id)
+            if offset > self._key_received:
+                raise InputProtocolError("keyboard window has a gap")
+            for usage, mods, flags in records[self._key_received - offset:]:
+                event = KeyEvent(KeyAction.UP if flags & 1 else KeyAction.DOWN, usage,
+                                 modifiers=Modifiers(mods), repeat=bool(flags & 2))
+                self._deliver_key(event, session_id)
+                self._key_received += 1
+            end = self._key_received
+        self._safe_send(Message(MessageType.INPUT_KEYS_ACK, {
+            "session_id": session_id, "end": end,
+        }), Priority.INTERACTIVE)
 
     def _handle_button(self, message: Message) -> None:
         _require_fields(message.metadata, {"session_id", "button", "action"})
@@ -1028,7 +1135,13 @@ class InputService:
                     self._clock(),
                     priority=Priority.INTERACTIVE,
                 )
-                self._send(Message(MessageType.INPUT_KEY, _encode_key(session_id, event)), Priority.INTERACTIVE)
+                if self._reliable_keys():
+                    self._queue_key_locked(session_id, event)
+                else:
+                    if self._cross_platform and sys.platform == "win32" and event.usage == HID_LANG1:
+                        # Pre-LANG1 Macs ignore unknown usage zero instead of aborting.
+                        event = replace(event, usage=0, virtual_key=VK_HANGUL)
+                    self._send(Message(MessageType.INPUT_KEY, _encode_key(session_id, event)), Priority.INTERACTIVE)
                 leave = False
             elif isinstance(event, MouseButtonEvent):
                 self._flush_pointer_locked(
@@ -1182,7 +1295,7 @@ class InputService:
                     or self._session_id != session_id
                 ):
                     raise InputProtocolError("input session ended before injection")
-                if self._swap_shortcuts and isinstance(event, KeyEvent) and self._language_key(event):
+                if self._cross_platform and isinstance(event, KeyEvent) and self._language_key(event):
                     return
                 self._backend.inject(event)
         except BaseException:
@@ -1212,11 +1325,14 @@ class InputService:
             Priority.MOTION,
         )
 
-    def _finish_session(self, *, reason: str, send_remote: bool) -> None:
+    def _finish_session(self, *, reason: str, send_remote: bool,
+                        expected_session: str | None = None) -> None:
         cleanup_error: BaseException | None = None
         with self._lock:
             state = self._state
             session_id = self._session_id
+            if expected_session is not None and session_id != expected_session:
+                return
             if state is InputSessionState.IDLE and session_id is None:
                 return
             if state is InputSessionState.CONTROLLING:
@@ -1279,6 +1395,11 @@ class InputService:
                 self._clear_session_locked()
 
     def _clear_session_locked(self) -> None:
+        if self._key_timer is not None:
+            self._key_timer.cancel()
+            self._key_timer = None
+        self._key_pending.clear()
+        self._key_base = self._key_received = self._key_retries = 0
         self._language_space_down = False
         self._cancel_request_timer_locked()
         self._cancel_motion_timer_locked()
